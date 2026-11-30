@@ -96,6 +96,48 @@ class AudioSourceTest extends Test
 		source.dispose();
 	}
 
+	// OpenAL Soft here can reopen a lost output in place, which the test above takes, so the fallback that closes the
+	// context and makes a new one, where the recovered output has to be suspended again, was never run (#2664)
+	public function testSoundRecoveredOnANewContextWhileSuspendedStaysPaused():Void
+	{
+		if (ALC.getCurrentContext() == null)
+		{
+			trace("There is no audio output here, so recovery was not tested");
+			Assert.pass();
+			return;
+		}
+
+		var source = new AudioSource(AudioBuffer.fromBytes(AudioBufferTest.createWAV(AudioBufferTest.tone(22050 * 2))), 0, null, 10);
+		source.play();
+		AudioManager.suspend();
+
+		var canReopen = @:privateAccess AudioManager.outputDeviceCanReopen;
+		@:privateAccess AudioManager.outputDeviceCanReopen = false;
+
+		// The flag is put back whatever happens, as the tests after this one need it
+		try
+		{
+			@:privateAccess AudioManager.recoverOutputDevice();
+		}
+		catch (e:Dynamic)
+		{
+			@:privateAccess AudioManager.outputDeviceCanReopen = canReopen;
+			Assert.fail("recovering the output on a new context threw " + Std.string(e));
+			AudioManager.resume();
+			source.dispose();
+			return;
+		}
+
+		@:privateAccess AudioManager.outputDeviceCanReopen = canReopen;
+
+		var before = source.currentTime;
+		Sys.sleep(0.3);
+		Assert.equals(before, source.currentTime, "the sound played on while suspended, once the output was recovered on a new context");
+
+		AudioManager.resume();
+		source.dispose();
+	}
+
 	public function testPlayTogetherStartsTheSourcesInTheSameMixerUpdate():Void
 	{
 		if (ALC.getCurrentContext() == null)
@@ -110,8 +152,24 @@ class AudioSourceTest extends Test
 		var vocals = new AudioSource(AudioBuffer.fromBytes(bytes));
 		var other = new AudioSource(AudioBuffer.fromBytes(bytes));
 
+		// How each source is started. Two alSourcePlay calls in a row nearly always land in one mixer update as well,
+		// so the offsets alone would pass for sources started one by one (#2674)
+		#if lime_audio_test_hooks
+		var starts = [];
+		@:privateAccess lime._internal.backend.native.NativeAudioSource.onTestStart = function(source:AudioSource, how:String)
+		{
+			starts.push((source == instrumental ? "instrumental" : source == vocals ? "vocals" : "other") + " " + how);
+		};
+		#end
+
 		// Missing and repeated sources are passed over
 		AudioSource.playTogether([instrumental, null, vocals, instrumental]);
+
+		#if lime_audio_test_hooks
+		@:privateAccess lime._internal.backend.native.NativeAudioSource.onTestStart = null;
+		starts.sort(Reflect.compare);
+		Assert.equals("instrumental together,vocals together", starts.join(","), "how playTogether started its sources");
+		#end
 
 		Assert.equals(AL.PLAYING, stateOf(instrumental));
 		Assert.equals(AL.PLAYING, stateOf(vocals));
@@ -225,6 +283,103 @@ class AudioSourceTest extends Test
 		source.dispose();
 	}
 	#end
+
+	// Every native source joined a static list for device recovery, which only dispose() left, so a source that was
+	// dropped undisposed was never collected and kept its OpenAL source, and once OpenAL Soft's 256 were held new
+	// sounds got none (#2537). More sources than that, each dropped as it's made, all get one
+	public function testUndisposedSourcesAreCollectedWithTheirOpenALSources():Void
+	{
+		if (!hasOutput("undisposed sources")) return;
+
+		var buffer = AudioBuffer.fromBytes(AudioBufferTest.createWAV(AudioBufferTest.tone(100)));
+		var failed:String = null;
+
+		for (i in 0...300)
+		{
+			try
+			{
+				var source = new AudioSource(buffer);
+				if (handleOf(source) == null) failed = "source " + i + " got no OpenAL source";
+			}
+			catch (e:Dynamic)
+			{
+				failed = "source " + i + " threw " + e;
+			}
+
+			if (failed != null) break;
+			if (i % 32 == 31) collect();
+		}
+
+		disposeSourcesOf(buffer);
+		Assert.isNull(failed, "making 300 sources, each dropped undisposed: " + failed);
+	}
+
+	// With every OpenAL source held, AL.createSource() gives null, which went on to AL.sourcei() unchecked, and
+	// HashLink's binding read through it (#2537). A source made then has no OpenAL source, and nothing throws
+	public function testASourceMadeWhenOpenALHasNoneLeftDoesNotThrow():Void
+	{
+		if (!hasOutput("sources beyond OpenAL's")) return;
+
+		#if sys
+		// On HashLink the bug is a crash, which ends the run with no message of its own
+		Sys.println("AudioSourceTest: a crash from here on is #2537's null source reaching AL.sourcei()");
+		Sys.stdout().flush();
+		#end
+
+		var buffer = AudioBuffer.fromBytes(AudioBufferTest.createWAV(AudioBufferTest.tone(100)));
+		var held = [];
+		var thrown:String = null;
+		var withoutHandle = 0;
+
+		for (i in 0...300)
+		{
+			try
+			{
+				var source = new AudioSource(buffer);
+				held.push(source);
+				if (handleOf(source) == null) withoutHandle++;
+			}
+			catch (e:Dynamic)
+			{
+				thrown = "source " + i + " threw " + e;
+				break;
+			}
+
+			if (withoutHandle >= 4) break;
+		}
+
+		for (source in held) source.dispose();
+		disposeSourcesOf(buffer);
+
+		Assert.isNull(thrown, "making sources until OpenAL had none left: " + thrown);
+		Assert.isTrue(withoutHandle > 0 || thrown != null, "300 sources were all given an OpenAL source, so none was made without one");
+
+		var after = new AudioSource(buffer);
+		Assert.notNull(handleOf(after), "a source made once the others were disposed got no OpenAL source");
+		after.dispose();
+	}
+
+	/** Disposes of the sources still listed for device recovery that play `buffer`, which a failed test can leave **/
+	private static function disposeSourcesOf(buffer:AudioBuffer):Void
+	{
+		var sources:Array<Dynamic> = @:privateAccess lime._internal.backend.native.NativeAudioSource.activeSources;
+		for (source in sources.copy())
+		{
+			var parent:AudioSource = source.parent;
+			if (parent != null && parent.buffer == buffer) parent.dispose();
+		}
+	}
+
+	private static function collect():Void
+	{
+		#if cpp
+		cpp.vm.Gc.run(true);
+		#elseif neko
+		neko.vm.Gc.run(true);
+		#elseif hl
+		hl.Gc.major();
+		#end
+	}
 
 	private static function hasOutput(what:String):Bool
 	{

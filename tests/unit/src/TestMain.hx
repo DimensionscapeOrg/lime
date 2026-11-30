@@ -6,6 +6,24 @@ class TestMain extends Application
 {
 	public function new()
 	{
+		#if (lime_cffi && sys && !macro)
+		// AudioBufferDecodeTest decodes a file in a copy of the application before it starts SDL_sound
+		if (media.AudioBufferDecodeTest.isChildBeforeApplication())
+		{
+			media.AudioBufferDecodeTest.runChildBeforeApplication();
+			Sys.exit(0);
+		}
+		#end
+
+		#if (lime_cffi && sys && !macro && (lime_opengl || lime_opengles))
+		// VideoTextureOpenGLTest reads texture frames in a copy of the application, before it has any OpenGL context
+		if (media.VideoTextureOpenGLTest.isChildWithoutContext())
+		{
+			media.VideoTextureOpenGLTest.runChildWithoutContext();
+			Sys.exit(0);
+		}
+		#end
+
 		super();
 
 		#if cpp
@@ -20,6 +38,24 @@ class TestMain extends Application
 				stdout.writeString(haxe.Log.formatOutput(v, infos) + "\n");
 				stdout.flush();
 			};
+		}
+		#end
+
+		#if (lime_cffi && sys && !macro)
+		// AudioBufferDecodeTest decodes damaged sounds in a copy of the application, which may crash or hang
+		if (media.AudioBufferDecodeTest.isChild())
+		{
+			media.AudioBufferDecodeTest.runChild();
+			Sys.exit(0);
+		}
+		#end
+
+		#if (lime_cffi && sys && !macro && lime_openal)
+		// AudioManagerTest starts a copy of the application with no audio output to open
+		if (media.AudioManagerTest.isChild())
+		{
+			media.AudioManagerTest.runChildCheck();
+			Sys.exit(0);
 		}
 		#end
 
@@ -89,6 +125,7 @@ class TestMain extends Application
 		runner.addCase(new math.Vector2Test());
 		runner.addCase(new math.Vector4Test());
 		runner.addCase(new media.AudioBufferTest());
+		runner.addCase(new media.AudioManagerTest());
 		runner.addCase(new media.AudioBufferLoadTest());
 		runner.addCase(new media.AudioBufferStreamLoadTest());
 		runner.addCase(new media.AudioBufferDecodeTest());

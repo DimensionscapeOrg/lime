@@ -612,7 +612,10 @@ class VideoSourceTest extends Test
 		// or a blocking load, and the sound already queued keeps playing. Sound is
 		// queued as it is decoded, which can fall behind for a moment, so the
 		// pause starts once the updates have queued 0.4 s, as they should.
-		var result = Undisturbed.measure("the sound through a pause in updates", 3, function(attempt:Undisturbed):PausedSound
+		// Three attempts were all disturbed on about half the macOS runs, which left the test with no assertion (#2689),
+		// so there are more, and what each queued is checked even when none could be timed
+		var attempts:Array<PausedSound> = [];
+		var result = Undisturbed.measure("the sound through a pause in updates", 5, function(attempt:Undisturbed):PausedSound
 		{
 			var video = open();
 			if (video == null) return null;
@@ -637,6 +640,7 @@ class VideoSourceTest extends Test
 			var paused = Timer.stamp() - start;
 			var state = AL.getSourcei(@:privateAccess video.__backend.handle, AL.SOURCE_STATE);
 			video.dispose();
+			attempts.push({queued: queued, paused: paused, state: state});
 
 			// A busy machine can pause the test for longer than asked, or have its
 			// output catch up in a burst afterwards, which no queue survives
@@ -648,7 +652,18 @@ class VideoSourceTest extends Test
 			return {queued: queued, paused: paused, state: state};
 		});
 
-		if (result == null) return;
+		if (result == null)
+		{
+			// Every attempt was disturbed. Each still queued sound ahead before the pause, and one whose pause was well
+			// short of what it queued still played through it, overrun or not
+			for (attempt in attempts)
+			{
+				var described = Math.round(attempt.queued * 1000) + " ms queued, paused for " + Math.round(attempt.paused * 1000) + " ms";
+				Assert.isTrue(attempt.queued >= 0.4, "after up to " + TIMEOUT + " s of updates, only " + Math.round(attempt.queued * 1000) + " ms was queued");
+				if (attempt.paused < attempt.queued - 0.05) Assert.equals(AL.PLAYING, attempt.state, "the sound ran out with " + described);
+			}
+			return;
+		}
 
 		var described = Math.round(result.queued * 1000) + " ms queued, paused for " + Math.round(result.paused * 1000) + " ms";
 		Assert.isTrue(result.queued >= 0.4, "after up to " + TIMEOUT + " s of updates, only " + Math.round(result.queued * 1000) + " ms was queued");

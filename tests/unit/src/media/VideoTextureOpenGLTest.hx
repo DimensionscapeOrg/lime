@@ -230,6 +230,114 @@ class VideoTextureOpenGLTest extends Test
 		return true;
 	}
 
+	#if (sys && target.threaded)
+	// When a texture frame couldn't be used in the current context, the decoder fell back to frames in memory by seeking
+	// back to it, ignoring whether the seek worked, so a source that can't seek, such as a live stream, ended in an
+	// error. In ANGLE builds, and with an OpenGL that can't take Media Foundation's textures, every video decoded on the
+	// GPU falls back at its first frame (#2593). Where the textures are used, the test passes as it is
+	public function testATextureVideoThatCannotSeekKeepsPlaying():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		makeCurrent(main);
+
+		if (!VideoDecoder.isSupported)
+		{
+			trace("Cannot decode H.264 here, so texture frames were not tested");
+			Assert.pass();
+			return;
+		}
+
+		var server = new media.VideoNetworkTest.StallingServer(@:privateAccess VideoNetworkTest.streamable(@:privateAccess VideoNetworkTest.readAsset(PATH)));
+		server.stalls = false;
+		server.ranges = false;
+		var decoder = new VideoDecoder();
+
+		if (!decoder.open(server.url, VideoFrameFormat.TEXTURE))
+		{
+			Assert.fail("Cannot open " + server.url + " for texture frames");
+			server.stop();
+			return;
+		}
+
+		var frame = new VideoFrame();
+		var read = 0;
+		var end = Timer.stamp() + TIMEOUT;
+
+		while (read < FRAMES && !decoder.error && !decoder.videoComplete && Timer.stamp() < end)
+		{
+			if (decoder.readFrame(frame))
+			{
+				read++;
+			}
+			else
+			{
+				Sys.sleep(0.001);
+			}
+		}
+
+		var failed = decoder.error;
+		decoder.close();
+		server.stop();
+
+		Assert.isFalse(failed, "a texture video from a stream that can't seek ended in an error after " + read + " frames");
+		Assert.equals(FRAMES, read, "frames read from a texture video from a stream that can't seek");
+	}
+	#end
+
+	#if sys
+	// Reading texture frames with no OpenGL context current crashed the application on Windows, where it should give
+	// no frame (#2715). It runs in a copy of the application, before it makes a window or a context
+	public function testReadingTextureFramesWithoutAContextDoesNotCrash():Void
+	{
+		if (!VideoDecoder.isSupported)
+		{
+			Assert.pass();
+			return;
+		}
+
+		var result = @:privateAccess AudioBufferDecodeTest.runChildProcess(CHILD_WITHOUT_CONTEXT, "1", "texture ");
+		Assert.isFalse(StringTools.startsWith(result, "no answer"), "reading texture frames with no OpenGL context ended the application: " + result);
+	}
+
+	private static inline var CHILD_WITHOUT_CONTEXT = "LIME_TEST_TEXTURE_WITHOUT_CONTEXT";
+
+	/** Whether this is a copy of the application started to read texture frames before it has a context **/
+	public static function isChildWithoutContext():Bool
+	{
+		var mode = Sys.getEnv(CHILD_WITHOUT_CONTEXT);
+		return mode != null && mode != "";
+	}
+
+	/** In the copy, before the application exists: reads texture frames, and writes "texture " and how many it read **/
+	public static function runChildWithoutContext():Void
+	{
+		var decoder = VideoDecoder.fromFile(@:privateAccess VideoDecoder.__resolvePath(PATH), VideoFrameFormat.TEXTURE);
+		var result = "not opened";
+
+		if (decoder != null)
+		{
+			var frame = new VideoFrame();
+			var read = 0;
+			var end = Timer.stamp() + 5;
+
+			while (read < FRAMES && !decoder.error && !decoder.videoComplete && Timer.stamp() < end)
+			{
+				if (decoder.readFrame(frame)) read++ else Sys.sleep(0.001);
+			}
+
+			result = read + " frames, error " + decoder.error;
+			decoder.close();
+		}
+
+		var stdout = Sys.stdout();
+		stdout.writeString("texture " + result + "
+");
+		stdout.flush();
+	}
+	#end
+
 	private static function getMainWindow():Window
 	{
 		// The first window created becomes the application's own
