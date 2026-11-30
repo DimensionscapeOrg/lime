@@ -50,6 +50,15 @@ class TestMain extends Application
 		}
 		#end
 
+		#if (lime_cffi && sys && !macro)
+		// FontRenderTest makes calls that may crash in a copy of the application
+		if (text.FontRenderTest.isChild())
+		{
+			text.FontRenderTest.runChild();
+			Sys.exit(0);
+		}
+		#end
+
 		#if (lime_cffi && lime_curl && sys && target.threaded && !macro)
 		// CURLEasyTest makes transfers that may crash in a copy of the application
 		if (net.CURLEasyTest.isChild())
@@ -73,6 +82,15 @@ class TestMain extends Application
 		if (system.UserDirectoryTest.isChild())
 		{
 			system.UserDirectoryTest.runChild();
+			Sys.exit(0);
+		}
+		#end
+
+		#if (lime_cffi && linux && software_gl && !macro)
+		// OpenGLTest starts a copy of the application on Wayland without an X11 display
+		if (graphics.OpenGLTest.isSoftwareChild())
+		{
+			graphics.OpenGLTest.runSoftwareChild();
 			Sys.exit(0);
 		}
 		#end
@@ -270,6 +288,7 @@ class TestMain extends Application
 		runner.addCase(new system.ThreadPoolTest());
 		runner.addCase(new text.FontGlyphOutputTest());
 		runner.addCase(new text.FontTest());
+		runner.addCase(new text.FontRenderTest());
 		runner.addCase(new text.HarfBuzzBufferTest());
 		runner.addCase(new text.HarfBuzzFontTest());
 		runner.addCase(new text.HarfBuzzSetTest());

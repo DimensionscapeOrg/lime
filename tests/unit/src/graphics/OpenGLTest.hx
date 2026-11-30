@@ -261,6 +261,174 @@ class OpenGLTest extends Test
 		finishProgramTest(gl, program);
 	}
 
+	// 8.3.2 sized the name buffer with the enum GL_ACTIVE_ATTRIBUTE_MAX_LENGTH itself, 0x8B8A, and the names above
+	// fit in that, so the test passed with #1995 reverted (#2682). A name longer than 35,722 characters, which
+	// desktop GLSL allows, comes back whole only from a buffer sized by the query
+	public function testAnAttributeNameLongerThanTheOldBufferComesBackWhole():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		makeCurrent(main);
+
+		var attribute = "a" + StringTools.lpad("", "x", 36000);
+		var program = gl.createProgram();
+		var compiled = true;
+
+		for (source in [
+			{type: gl.VERTEX_SHADER, text: 'attribute vec4 $attribute; void main () { gl_Position = $attribute; }'},
+			{type: gl.FRAGMENT_SHADER, text: "void main () { gl_FragColor = vec4 (1.0); }"}
+		])
+		{
+			var shader = gl.createShader(source.type);
+			gl.shaderSource(shader, source.text);
+			gl.compileShader(shader);
+			if (gl.getShaderParameter(shader, gl.COMPILE_STATUS) == 0) compiled = false;
+			gl.attachShader(program, shader);
+			gl.deleteShader(shader);
+		}
+
+		gl.linkProgram(program);
+
+		if (!compiled || gl.getProgramParameter(program, gl.LINK_STATUS) == 0)
+		{
+			// utest takes a warning as a failure, so the test passes, saying why
+			trace("This driver refuses a 36,000-character attribute name, so long names were not tested");
+			Assert.pass();
+			finishProgramTest(gl, program);
+			return;
+		}
+
+		var info = gl.getActiveAttrib(program, 0);
+		Assert.notNull(info, "the attribute was not listed");
+		if (info != null) Assert.equals(attribute.length, info.name.length, "the attribute's name came back " + info.name.length + " characters long");
+
+		finishProgramTest(gl, program);
+	}
+
+	// Where the GL ES 3 calls are built: on C++ and Neko the array of names was sized by sizeof (GLenum), half a
+	// pointer on 64-bit builds, so filling it ran past it; on HashLink the names went to GL as their first character
+	// codes, read as pointers; and HashLink's getter copied the name from the address of the pointer, past it for a
+	// name over eight characters (#2646). Twelve long names set, each comes back whole, in its place. Where transform
+	// feedback can be made, which is Linux, iOS and tvOS until #2675 builds the calls on Windows and macOS too
+	public function testTransformFeedbackVaryingsComeBackAsTheyWereNamed():Void
+	{
+		var gl = getWebGL2();
+		if (gl == null) return;
+
+		var feedback = gl.createTransformFeedback();
+		if (feedback == null)
+		{
+			trace("Transform feedback can't be made here, so its varyings were not tested");
+			Assert.pass();
+			return;
+		}
+		gl.deleteTransformFeedback(feedback);
+
+		#if (target.threaded && desktop)
+		// With the bug the names reach the driver as pointers on HashLink, and on C++ the array of names is written
+		// past its end, either of which can end the process, which no try can catch, so the calls run in a copy
+		if (!TestChild.isChild())
+		{
+			var result = TestChild.run("testTransformFeedbackVaryingsComeBackAsTheyWereNamed");
+			Assert.equals("ok", result, "in a copy of the application, " + result);
+			return;
+		}
+		#end
+
+		var names = [for (i in 0...12) "vOutputNumber" + i + "WithALongName"];
+		var vertex = "#version 300 es\n" + [for (name in names) 'out float $name;'].join(" ") + " void main () { "
+			+ [for (i in 0...names.length) names[i] + ' = float ($i);'].join(" ") + " gl_Position = vec4 (0.0); }";
+		var fragment = "#version 300 es\nprecision mediump float; out vec4 color; void main () { color = vec4 (1.0); }";
+
+		var program = gl.createProgram();
+		for (source in [{type: gl.VERTEX_SHADER, text: vertex}, {type: gl.FRAGMENT_SHADER, text: fragment}])
+		{
+			var shader = gl.createShader(source.type);
+			gl.shaderSource(shader, source.text);
+			gl.compileShader(shader);
+			Assert.isTrue(gl.getShaderParameter(shader, gl.COMPILE_STATUS) != 0, gl.getShaderInfoLog(shader));
+			gl.attachShader(program, shader);
+			gl.deleteShader(shader);
+		}
+
+		try
+		{
+			gl.transformFeedbackVaryings(program, names, gl.INTERLEAVED_ATTRIBS);
+			gl.linkProgram(program);
+			Assert.isTrue(gl.getProgramParameter(program, gl.LINK_STATUS) != 0, "the program didn't link with its varyings: " + gl.getProgramInfoLog(program));
+
+			var given = [];
+			for (i in 0...names.length)
+			{
+				var info = gl.getTransformFeedbackVarying(program, i);
+				given.push(info != null ? info.name : null);
+			}
+			Assert.same(names, given, "the transform feedback varyings came back named " + given.join(", "));
+		}
+		catch (e:Dynamic)
+		{
+			Assert.fail("setting or reading the transform feedback varyings threw " + e);
+		}
+
+		finishProgramTest(gl, program);
+	}
+
+	// A device reset sends RENDER_CONTEXT_LOST and then RENDER_CONTEXT_RESTORED. The first dropped the window's
+	// context, and the second dispatched the context it had just dropped, so onRenderContextRestored got null and
+	// the window, whose context stayed null, never rendered again (#2663). The two events go to a window of the
+	// test's own, as the application would send them, and it has a context again, the one it was given
+	public function testAWindowHasAContextAgainOnceItsContextIsRestored():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var window = createWindow();
+		if (window == null || window.context == null)
+		{
+			trace("A second OpenGL window could not be made here, so a restored context was not tested");
+			Assert.pass();
+			return;
+		}
+
+		var application = Application.current;
+		var backend:Dynamic = @:privateAccess application.__backend;
+		var info:Dynamic = backend.renderEventInfo;
+		var type:Int = info.type;
+		var windows = @:privateAccess application.__windows;
+		var lost = 0;
+		var restored:Array<lime.graphics.RenderContext> = [];
+		window.onRenderContextLost.add(function() lost++);
+		window.onRenderContextRestored.add(function(context) restored.push(context));
+
+		try
+		{
+			// Only this window hears them
+			@:privateAccess application.__windows = [window];
+			// RenderEventType's RENDER_CONTEXT_LOST and RENDER_CONTEXT_RESTORED, a type private to NativeApplication
+			info.type = 1;
+			backend.handleRenderEvent();
+			info.type = 2;
+			backend.handleRenderEvent();
+		}
+		catch (e:Dynamic)
+		{
+			Assert.fail("handling the lost and restored context threw " + e);
+		}
+
+		info.type = type;
+		@:privateAccess application.__windows = windows;
+
+		Assert.equals(1, lost, "onRenderContextLost was dispatched " + lost + " times");
+		Assert.equals(1, restored.length, "onRenderContextRestored was dispatched " + restored.length + " times");
+		Assert.notNull(window.context, "the window has no context once it was restored, so it never renders again");
+		if (restored.length > 0) Assert.isTrue(restored[0] != null && restored[0] == window.context, "onRenderContextRestored was given " + restored[0]);
+
+		window.close();
+		makeCurrent(main);
+	}
+
 	// WebGL2RenderContext's srcOffset, srcLength and length count elements of the view, as in WebGL 2.
 	// The views here start partway into their buffers, so a read that runs past a view stays in its buffer.
 
@@ -647,6 +815,350 @@ class OpenGLTest extends Test
 		makeCurrent(main);
 	}
 
+	// deleteFramebuffer() and the other deletes of objects contexts don't share deleted the name in whichever context
+	// was current, so a framebuffer deleted while another window's context was current was never deleted from its
+	// own, and a framebuffer of that name there was deleted instead (#2639). It is deleted in its own context, at
+	// the latest once that is current again, as a collected one is
+	public function testAFramebufferDeletedFromAnotherContextIsDeletedInItsOwn():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		var first = createWindow();
+		var other = createWindow();
+		if (first == null || first.context == null || other == null || other.context == null) return;
+
+		makeCurrent(first);
+		var framebuffer = makeFramebuffer(gl);
+		var object:lime.graphics.opengl.GL.GLObject = framebuffer;
+		var name:Int = @:privateAccess object.id;
+
+		makeCurrent(other);
+		gl.deleteFramebuffer(framebuffer);
+
+		makeCurrent(first);
+		collect();
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		var left = gl.isFramebuffer(framebufferNamed(name));
+		Assert.isFalse(left, "a framebuffer deleted while another window's context was current is still in its own");
+		if (left) gl.deleteFramebuffer(framebufferNamed(name));
+
+		clearErrors(gl);
+		makeCurrent(main);
+	}
+
+	// readPixels() of an OpenGL window read whichever context was current, so reading a second window from outside
+	// its own render read another window's pixels (#2649). The windows are hidden, and the pixel ownership rule leaves
+	// a hidden window's default framebuffer undefined, so this depends on the driver keeping them, as NVIDIA's and
+	// llvmpipe do
+	public function testReadPixelsReadsTheWindowItIsCalledOn():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		var red = createWindow();
+		var blue = createWindow();
+		if (red == null || red.context == null || blue == null || blue.context == null) return;
+
+		makeCurrent(red);
+		gl.clearColor(1, 0, 0, 1);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		makeCurrent(blue);
+		gl.clearColor(0, 0, 1, 1);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+
+		var image = red.readPixels(new lime.math.Rectangle(0, 0, 4, 4));
+		Assert.notNull(image, "readPixels() gave nothing");
+		if (image != null) Assert.equals(StringTools.hex(0xFFFF0000, 8), StringTools.hex(image.getPixel32(1, 1, ARGB32), 8), "the red window read as another's pixels");
+
+		gl.clearColor(0, 0, 0, 0);
+		makeCurrent(main);
+	}
+
+	// getAttachedShaders() turned the names GL gives into GLShader objects on HashLink alone, so on C++ and Neko it
+	// gave plain integers typed as GLShader, which are no shader Lime knows (#2657)
+	public function testAttachedShadersAreTheShadersAttached():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		var program = gl.createProgram();
+		var shader = gl.createShader(gl.VERTEX_SHADER);
+		gl.attachShader(program, shader);
+
+		var attached = gl.getAttachedShaders(program);
+		Assert.equals(1, attached == null ? 0 : attached.length, "the attached shaders");
+		if (attached != null && attached.length == 1) Assert.isTrue(attached[0] == shader, "the attached shader isn't the GLShader attached: " + attached[0]);
+
+		gl.deleteProgram(program);
+		gl.deleteShader(shader);
+	}
+
+	// getFramebufferAttachmentParameter(OBJECT_NAME) took the name for a texture first, and made and registered a
+	// GLTexture for it when there was none, so a renderbuffer came back as a texture, whose collection later deleted
+	// a real texture of that name (#2659)
+	public function testARenderbufferAttachmentNamesTheRenderbuffer():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		var framebuffer = gl.createFramebuffer();
+		var renderbuffer = gl.createRenderbuffer();
+		gl.bindFramebuffer(gl.FRAMEBUFFER, framebuffer);
+		gl.bindRenderbuffer(gl.RENDERBUFFER, renderbuffer);
+		gl.renderbufferStorage(gl.RENDERBUFFER, gl.RGBA4, 4, 4);
+		gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.RENDERBUFFER, renderbuffer);
+
+		var named:Dynamic = gl.getFramebufferAttachmentParameter(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.FRAMEBUFFER_ATTACHMENT_OBJECT_NAME);
+		Assert.isTrue(named == renderbuffer, "the attachment's name gave " + Std.string(named) + ", not the renderbuffer");
+
+		gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+		gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+		gl.deleteFramebuffer(framebuffer);
+		gl.deleteRenderbuffer(renderbuffer);
+		clearErrors(gl);
+	}
+
+	// Queries, transform feedback, syncs, bindBufferBase and uniform*ui were compiled only for GLES 3 targets, so on
+	// Windows, macOS and Android they did nothing (#2675), and getQueryParameter, getInteger64 and other GL 3 getters
+	// were stubs that gave 0 or null (#2677). On a desktop context of GL 3.3 or later both work
+	public function testGL3QueriesAndGettersWorkOnADesktopContext():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		var version:String = gl.getParameter(gl.VERSION);
+		var number = ~/^(\d+)\.(\d+)/;
+		if (version == null || version.indexOf("OpenGL ES") > -1 || !number.match(version) || Std.parseInt(number.matched(1)) * 10 + Std.parseInt(number.matched(2)) < 33)
+		{
+			// utest takes a warning as a failure, so the test passes, saying why
+			trace("This context is " + version + ", not desktop GL 3.3 or later, so its GL 3 calls were not tested");
+			Assert.pass();
+			return;
+		}
+
+		var query = gl.createQuery();
+		Assert.notNull(query, "createQuery() gave nothing on " + version);
+		if (query != null)
+		{
+			gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
+			gl.endQuery(gl.ANY_SAMPLES_PASSED);
+			gl.finish();
+			Assert.isTrue(gl.isQuery(query), "the query isn't one");
+			Assert.notNull(gl.getQueryParameter(query, gl.QUERY_RESULT_AVAILABLE), "getQueryParameter() gave nothing");
+			gl.deleteQuery(query);
+		}
+
+		var timeout = gl.getInteger64(gl.MAX_SERVER_WAIT_TIMEOUT);
+		Assert.isFalse(haxe.Int64.isZero(timeout), "getInteger64(MAX_SERVER_WAIT_TIMEOUT) gave 0");
+
+		// The rest of the lists: a sync, transform feedback, an unsigned uniform and an indexed buffer binding, each of
+		// which does nothing, or gives nothing, while the calls are left out or stubbed
+		var gl2:WebGL2RenderContext = gl;
+		var sync = gl2.fenceSync(gl2.SYNC_GPU_COMMANDS_COMPLETE, 0);
+		Assert.notNull(sync, "fenceSync() gave nothing");
+		if (sync != null)
+		{
+			gl2.finish();
+			Assert.equals(gl2.SIGNALED, gl2.getSyncParameter(sync, gl2.SYNC_STATUS), "a sync after finish() isn't signalled");
+			gl2.deleteSync(sync);
+		}
+
+		var feedback = gl2.createTransformFeedback();
+		Assert.notNull(feedback, "createTransformFeedback() gave nothing");
+		if (feedback != null) gl2.deleteTransformFeedback(feedback);
+
+		var program = gl2.createProgram();
+		var sources = [
+			{type: gl2.VERTEX_SHADER, text: "#version 330\nuniform uint u;\nlayout(std140) uniform Block { vec4 v; };\nout float x;\n"
+				+ "void main () { x = float (u) + v.x; gl_Position = vec4 (0.0); }"},
+			{type: gl2.FRAGMENT_SHADER, text: "#version 330\nin float x;\nout vec4 color;\nvoid main () { color = vec4 (x); }"}
+		];
+		for (source in sources)
+		{
+			var shader = gl2.createShader(source.type);
+			gl2.shaderSource(shader, source.text);
+			gl2.compileShader(shader);
+			gl2.attachShader(program, shader);
+			gl2.deleteShader(shader);
+		}
+		gl2.linkProgram(program);
+		Assert.isTrue(gl2.getProgramParameter(program, gl2.LINK_STATUS) != 0, "the GL 3 program didn't link: " + gl2.getProgramInfoLog(program));
+		gl2.useProgram(program);
+
+		var location = gl2.getUniformLocation(program, "u");
+		gl2.uniform1ui(location, 7);
+		var given:Dynamic = gl2.getUniform(program, location);
+		Assert.equals(7, given == null ? -1 : Std.int(given), "uniform1ui() of 7 read back as " + given);
+
+		var indices = gl2.getUniformIndices(program, ["v"]);
+		Assert.isTrue(indices != null && indices.length == 1, "getUniformIndices() gave " + indices);
+
+		var block = gl2.createBuffer();
+		gl2.bindBuffer(gl2.UNIFORM_BUFFER, block);
+		gl2.bufferData(gl2.UNIFORM_BUFFER, new lime.utils.Float32Array(4), gl2.DYNAMIC_DRAW);
+		gl2.bindBufferBase(gl2.UNIFORM_BUFFER, 0, block);
+		var bound:Dynamic = gl2.getIndexedParameter(gl2.UNIFORM_BUFFER_BINDING, 0);
+		Assert.isTrue(bound != null && bound != 0, "bindBufferBase() left UNIFORM_BUFFER_BINDING at 0 as " + bound);
+		gl2.bindBuffer(gl2.UNIFORM_BUFFER, null);
+		gl2.deleteBuffer(block);
+
+		gl2.useProgram(null);
+		gl2.deleteProgram(program);
+		clearErrors(gl);
+	}
+
+	// The changelog lists collected vertex arrays as deleted in the context that made them, as framebuffers are, and
+	// no test made one (#2709)
+	public function testACollectedVertexArrayIsDeletedInTheContextThatMadeIt():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		var first = createWindow();
+		var other = createWindow();
+		if (first == null || first.context == null || other == null || other.context == null) return;
+
+		makeCurrent(first);
+		var kept = makeVertexArray(gl);
+		if (kept == null)
+		{
+			// utest takes a warning as a failure, so the test passes, saying why
+			trace("This context has no vertex arrays, so they were not tested");
+			Assert.pass();
+			makeCurrent(main);
+			return;
+		}
+
+		makeCurrent(other);
+		var names = makeVertexArrays(gl, 8);
+
+		makeCurrent(first);
+		collect();
+		collect();
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		Assert.isTrue(gl.isVertexArray(kept), "another window's collected vertex array deleted this window's of the same name");
+
+		makeCurrent(other);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		var left = [for (name in names) if (gl.isVertexArray(vertexArrayNamed(name))) name];
+		Assert.isTrue(left.length < names.length / 2, left.length + " of " + names.length + " collected vertex arrays were not deleted in the context that made them");
+		for (name in left) gl.deleteVertexArray(vertexArrayNamed(name));
+
+		makeCurrent(first);
+		gl.deleteVertexArray(kept);
+		clearErrors(gl);
+		makeCurrent(main);
+	}
+
+	private static function makeVertexArray(gl:OpenGLRenderContext):lime.graphics.opengl.GLVertexArrayObject
+	{
+		// A name becomes a vertex array once it is bound
+		var vertexArray = gl.createVertexArray();
+		if (vertexArray == null) return null;
+		gl.bindVertexArray(vertexArray);
+		gl.bindVertexArray(null);
+		return vertexArray;
+	}
+
+	// Made here, so that nothing on the caller's stack keeps them
+	private static function makeVertexArrays(gl:OpenGLRenderContext, count:Int):Array<Int>
+	{
+		var names = [];
+
+		for (i in 0...count)
+		{
+			var object:lime.graphics.opengl.GL.GLObject = makeVertexArray(gl);
+			names.push(@:privateAccess object.id);
+		}
+
+		return names;
+	}
+
+	private static function vertexArrayNamed(name:Int):lime.graphics.opengl.GLVertexArrayObject
+	{
+		return @:privateAccess new lime.graphics.opengl.GL.GLObject(name);
+	}
+
+	// And queries, which the changelog lists with vertex arrays (#2709). Where createQuery() gives nothing, as on Windows
+	// and macOS until #2675 builds the calls there, the test says so and passes
+	public function testACollectedQueryIsDeletedInTheContextThatMadeIt():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		var first = createWindow();
+		var other = createWindow();
+		if (first == null || first.context == null || other == null || other.context == null) return;
+
+		makeCurrent(first);
+		var kept = makeQuery(gl);
+		if (kept == null)
+		{
+			// utest takes a warning as a failure, so the test passes, saying why
+			trace("This context makes no queries, so collected queries were not tested");
+			Assert.pass();
+			makeCurrent(main);
+			return;
+		}
+
+		makeCurrent(other);
+		var names = makeQueries(gl, 8);
+
+		makeCurrent(first);
+		collect();
+		collect();
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		Assert.isTrue(gl.isQuery(kept), "another window's collected query deleted this window's of the same name");
+
+		makeCurrent(other);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		var left = [for (name in names) if (gl.isQuery(queryNamed(name))) name];
+		Assert.isTrue(left.length < names.length / 2, left.length + " of " + names.length + " collected queries were not deleted in the context that made them");
+		for (name in left) gl.deleteQuery(queryNamed(name));
+
+		makeCurrent(first);
+		gl.deleteQuery(kept);
+		clearErrors(gl);
+		makeCurrent(main);
+	}
+
+	private static function makeQuery(gl:OpenGLRenderContext):lime.graphics.opengl.GLQuery
+	{
+		// A name becomes a query once it is begun
+		var query = gl.createQuery();
+		if (query == null) return null;
+		gl.beginQuery(gl.ANY_SAMPLES_PASSED, query);
+		gl.endQuery(gl.ANY_SAMPLES_PASSED);
+		return query;
+	}
+
+	// Made here, so that nothing on the caller's stack keeps them
+	private static function makeQueries(gl:OpenGLRenderContext, count:Int):Array<Int>
+	{
+		var names = [];
+
+		for (i in 0...count)
+		{
+			var object:lime.graphics.opengl.GL.GLObject = makeQuery(gl);
+			names.push(@:privateAccess object.id);
+		}
+
+		return names;
+	}
+
+	private static function queryNamed(name:Int):lime.graphics.opengl.GLQuery
+	{
+		return @:privateAccess new lime.graphics.opengl.GL.GLObject(name);
+	}
+
 	public function testABoundFramebufferIsFoundInTheCurrentContext():Void
 	{
 		var main = getMainWindow();
@@ -706,6 +1218,173 @@ class OpenGLTest extends Test
 	}
 
 	// A GLTransformFeedback dropped without deleteTransformFeedback() is deleted at the next clear()
+	// Lime recorded a window's context as sharing whenever SDL made it, and on Windows SDL's legacy path ignores
+	// wglShareLists' result, so a context that failed to share was still taken for one that did (#2667). Lime deletes
+	// a collected texture where a context it records as sharing it is current, so with that wrong record the delete
+	// went to a context without the texture, and it was never freed. Textures dropped from the main window and
+	// cleared in a window of another pixel format, then in the main window, are gone from the main window's context:
+	// deleted in the other where they're shared, or left for the main window where Lime knows they aren't. It can only
+	// fail where wglShareLists fails, which no machine here or on CI makes happen
+	public function testCollectedTexturesAreFreedWhetherOrNotAWindowShares():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var gl = main.context.gl;
+		makeCurrent(main);
+		var names = makeTextures(gl, 32);
+
+		var other = Application.current.createWindow({
+			width: 64,
+			height: 64,
+			hidden: true,
+			title: "OpenGLTest other format",
+			context: {type: OPENGL, antialiasing: 4, depth: true, stencil: true}
+		});
+
+		if (other == null || other.context == null)
+		{
+			trace("A window of another pixel format could not be made here, so sharing with it was not tested");
+			Assert.pass();
+			makeCurrent(main);
+			return;
+		}
+
+		collect();
+		collect();
+		makeCurrent(other);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+		makeCurrent(main);
+		gl.clear(gl.COLOR_BUFFER_BIT);
+
+		var left = [];
+		for (name in names)
+		{
+			var texture:GLTexture = @:privateAccess new lime.graphics.opengl.GL.GLObject(name);
+			if (gl.isTexture(texture)) left.push(texture);
+		}
+
+		// The collector scans the stack conservatively, so it may keep the odd one
+		Assert.isTrue(left.length < names.length / 2, left.length + " of " + names.length + " collected textures were left in the main window's context");
+
+		for (texture in left) gl.deleteTexture(texture);
+		clearErrors(gl);
+		other.close();
+		makeCurrent(main);
+	}
+
+	// Made here, so that nothing on the caller's stack keeps them
+	private static function makeTextures(gl:OpenGLRenderContext, count:Int):Array<Int>
+	{
+		var names = [];
+
+		for (i in 0...count)
+		{
+			var texture = gl.createTexture();
+			gl.bindTexture(gl.TEXTURE_2D, texture);
+			gl.bindTexture(gl.TEXTURE_2D, null);
+			var object:lime.graphics.opengl.GL.GLObject = texture;
+			names.push(@:privateAccess object.id);
+		}
+
+		return names;
+	}
+
+	#if (linux && software_gl)
+	// With software-gl, the first window chose between the GPU and llvmpipe with an X11 probe, which said "no GPU"
+	// whenever it couldn't run, as with no DISPLAY on Wayland or KMSDRM, and then set LIBGL_ALWAYS_SOFTWARE for the
+	// process (#2671). A copy of the application with no DISPLAY, on Wayland where there is one and on SDL's offscreen
+	// driver elsewhere, isn't put on the software renderer, which shows on any Linux machine, llvmpipe ones too, as
+	// llvmpipe is what the GPU path gives there. Where this window has hardware GL on Wayland, the copy draws with it
+	public function testWithoutAnX11DisplayTheGPUIsNotGivenUpOn():Void
+	{
+		var main = getMainWindow();
+		if (main == null) return;
+
+		var renderer:String = main.context.gl.getParameter(main.context.gl.RENDERER);
+		var wayland = Sys.getEnv("WAYLAND_DISPLAY");
+		var onWayland = wayland != null && wayland != "";
+		var hardware = renderer != null && !~/llvmpipe|softpipe|swrast|software/i.match(renderer);
+
+		// The probe of this process may have set LIBGL_ALWAYS_SOFTWARE, which the copy would take as its own
+		var saved = new Map<String, String>();
+		for (name in ["DISPLAY", "SDL_VIDEODRIVER", "LIBGL_ALWAYS_SOFTWARE", SOFTWARE_CHILD])
+		{
+			var value = Sys.getEnv(name);
+			saved.set(name, value != null ? value : "");
+		}
+		Sys.putEnv("DISPLAY", "");
+		Sys.putEnv("SDL_VIDEODRIVER", onWayland ? "wayland" : "offscreen");
+		Sys.putEnv("LIBGL_ALWAYS_SOFTWARE", "");
+		Sys.putEnv(SOFTWARE_CHILD, "1");
+		var process = new sys.io.Process(Sys.executablePath(), []);
+		for (name in saved.keys()) Sys.putEnv(name, saved.get(name));
+
+		// Read on a thread with a time limit, so a copy that hangs fails the test instead of stopping the run
+		var read = new sys.thread.Deque<String>();
+		sys.thread.Thread.create(function()
+		{
+			var text = "";
+			try
+			{
+				text = process.stdout.readAll().toString();
+			}
+			catch (_:Dynamic) {}
+			read.add(text);
+		});
+
+		var output:String = null;
+		var end = haxe.Timer.stamp() + 20;
+		while ((output = read.pop(false)) == null && haxe.Timer.stamp() < end)
+		{
+			Sys.sleep(0.05);
+		}
+
+		var ended:String;
+		if (output == null)
+		{
+			process.kill();
+			output = read.pop(true);
+			ended = "was killed after 20 s";
+		}
+		else
+		{
+			ended = "ended with code " + process.exitCode();
+		}
+		process.close();
+
+		var said = output.indexOf("software-gl ");
+		var answer = said > -1 ? StringTools.trim(output.substring(said + 12).split("\n")[0]) : "no answer, as the copy " + ended;
+		Assert.isTrue(said > -1 && answer.indexOf("LIBGL_ALWAYS_SOFTWARE=1") == -1,
+			"a copy with no X11 display, on " + (onWayland ? "Wayland" : "SDL's offscreen driver") + ", was put on the software renderer: " + answer);
+
+		if (hardware && onWayland)
+		{
+			Assert.isTrue(answer.indexOf("renderer=") > -1, "with hardware GL here (" + renderer + "), a copy on Wayland with no X11 display gave " + answer);
+		}
+	}
+
+	private static inline var SOFTWARE_CHILD = "LIME_TEST_SOFTWARE_GL_PROBE";
+
+	/** Whether this is a copy of the application started on Wayland without an X11 display **/
+	public static function isSoftwareChild():Bool
+	{
+		var value = Sys.getEnv(SOFTWARE_CHILD);
+		return value != null && value != "";
+	}
+
+	/** In the copy: makes an OpenGL window, and says what it renders with and whether software was forced **/
+	public static function runSoftwareChild():Void
+	{
+		var window = Application.current.createWindow({width: 64, height: 64, hidden: true, title: "OpenGLTest probe", context: {type: OPENGL}});
+		var renderer = (window != null && window.context != null && window.context.gl != null) ? window.context.gl.getParameter(window.context.gl.RENDERER) : null;
+		var stdout = Sys.stdout();
+		stdout.writeString("software-gl LIBGL_ALWAYS_SOFTWARE=" + Sys.getEnv("LIBGL_ALWAYS_SOFTWARE") + (renderer != null ? " renderer=" + renderer : " no context")
+			+ "\n");
+		stdout.flush();
+	}
+	#end
+
 	public function testCollectedTransformFeedbacksAreDeleted():Void
 	{
 		var main = getMainWindow();
