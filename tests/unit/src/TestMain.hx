@@ -50,11 +50,29 @@ class TestMain extends Application
 		}
 		#end
 
+		#if (lime_cffi && lime_curl && sys && target.threaded && !macro)
+		// CURLEasyTest makes transfers that may crash in a copy of the application
+		if (net.CURLEasyTest.isChild())
+		{
+			net.CURLEasyTest.runChild();
+			Sys.exit(0);
+		}
+		#end
+
 		#if (lime_cffi && sys && !macro && lime_openal)
 		// AudioManagerTest starts a copy of the application with no audio output to open
 		if (media.AudioManagerTest.isChild())
 		{
 			media.AudioManagerTest.runChildCheck();
+			Sys.exit(0);
+		}
+		#end
+
+		#if (lime_cffi && !macro && linux && !android)
+		// UserDirectoryTest reads a folder name that may end the process in a copy of the application
+		if (system.UserDirectoryTest.isChild())
+		{
+			system.UserDirectoryTest.runChild();
 			Sys.exit(0);
 		}
 		#end
@@ -176,6 +194,8 @@ class TestMain extends Application
 		runner.addCase(new system.ProcessTest());
 		runner.addCase(new system.TrashTest());
 		runner.addCase(new system.StorageVolumeTest());
+		runner.addCase(new system.NativeStringTest());
+		runner.addCase(new system.SystemOpenTest());
 		runner.addCase(new system.TimerTest());
 		runner.addCase(new system.UserDirectoryTest());
 		runner.addCase(new ui.DragDropTest());
