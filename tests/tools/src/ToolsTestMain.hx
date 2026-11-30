@@ -55,6 +55,7 @@ class ToolsTestMain
 		runner.addCase(new SourceWatcherTest());
 		runner.addCase(new UnitTestSourcesTest());
 		runner.addCase(new WorkflowTest());
+		runner.addCase(new NativePrimitivesTest());
 
 		// Each test is named as it starts, so a run that stops (the tools exit on errors) shows where
 		runner.onTestStart.add(function(handler)
