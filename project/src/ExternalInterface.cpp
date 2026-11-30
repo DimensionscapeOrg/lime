@@ -1723,6 +1723,52 @@ namespace lime {
 	}
 
 
+	// For the unit tests: an SDL event as SDL would queue it, which the application's own loop then translates
+	bool lime_application_test_push_event (int type, int a, int b, int c, double x, double y, double z, HxString text) {
+
+		#ifdef LIME_SDL
+		return SDLApplication::PushTestEvent (type, a, b, c, x, y, z, hxs_utf8 (text, nullptr));
+		#else
+		return false;
+		#endif
+
+	}
+
+
+	HL_PRIM bool HL_NAME(hl_application_test_push_event) (int type, int a, int b, int c, double x, double y, double z, hl_vstring* text) {
+
+		#ifdef LIME_SDL
+		return SDLApplication::PushTestEvent (type, a, b, c, x, y, z, text ? (const char*)hl_to_utf8 ((const uchar*)text->bytes) : NULL);
+		#else
+		return false;
+		#endif
+
+	}
+
+
+	// For the unit tests: SDL's flags for a window, which say what kind of fullscreen it is in
+	int lime_application_test_window_flags (int windowID) {
+
+		#ifdef LIME_SDL
+		return SDLApplication::GetTestWindowFlags (windowID);
+		#else
+		return 0;
+		#endif
+
+	}
+
+
+	HL_PRIM int HL_NAME(hl_application_test_window_flags) (int windowID) {
+
+		#ifdef LIME_SDL
+		return SDLApplication::GetTestWindowFlags (windowID);
+		#else
+		return 0;
+		#endif
+
+	}
+
+
 	void lime_application_set_main_loop (value application, int profile, double frameRate, int timePrecision, int busyWait, int uncapMode) {
 
 		Application* app = (Application*)val_data (application);
@@ -15145,6 +15191,8 @@ namespace lime {
 	DEFINE_PRIME1v (lime_application_request_frame);
 	DEFINE_PRIME2v (lime_application_request_timer);
 	DEFINE_PRIME2v (lime_application_set_idle_events);
+	DEFINE_PRIME8 (lime_application_test_push_event);
+	DEFINE_PRIME1 (lime_application_test_window_flags);
 	DEFINE_PRIME2v (lime_application_set_idle_frame_rate);
 	DEFINE_PRIME6v (lime_application_set_main_loop);
 	DEFINE_PRIME2v (lime_application_set_background_frame_rate);
@@ -15562,6 +15610,8 @@ namespace lime {
 	DEFINE_HL_PRIM (_VOID, hl_application_request_frame, _TCFFIPOINTER);
 	DEFINE_HL_PRIM (_VOID, hl_application_request_timer, _TCFFIPOINTER _F64);
 	DEFINE_HL_PRIM (_VOID, hl_application_set_idle_events, _TCFFIPOINTER _BOOL);
+	DEFINE_HL_PRIM (_BOOL, hl_application_test_push_event, _I32 _I32 _I32 _I32 _F64 _F64 _F64 _STRING);
+	DEFINE_HL_PRIM (_I32, hl_application_test_window_flags, _I32);
 	DEFINE_HL_PRIM (_VOID, hl_application_set_idle_frame_rate, _TCFFIPOINTER _F64);
 	DEFINE_HL_PRIM (_VOID, hl_application_set_main_loop, _TCFFIPOINTER _I32 _F64 _I32 _I32 _I32);
 	DEFINE_HL_PRIM (_VOID, hl_application_set_background_frame_rate, _TCFFIPOINTER _F64);
