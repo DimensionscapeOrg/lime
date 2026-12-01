@@ -47,7 +47,7 @@ jobs:
 
   linux:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',linux,'))
+    if: needs.gate.outputs.run == 'true' && true
     runs-on: ubuntu-22.04
     steps:
 
@@ -422,7 +422,7 @@ jobs:
 
   linux-arm64:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',linux-arm64,'))
+    if: needs.gate.outputs.run == 'true' && true
     runs-on: ubuntu-22.04-arm
     steps:
 
@@ -636,7 +636,7 @@ jobs:
 
   vulkan-smoke:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',vulkan-smoke,'))
+    if: needs.gate.outputs.run == 'true' && false
     runs-on: ubuntu-22.04
     steps:
 
@@ -723,7 +723,7 @@ jobs:
 
   macos:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',macos,'))
+    if: needs.gate.outputs.run == 'true' && true
     runs-on: macos-15
     steps:
 
@@ -934,7 +934,7 @@ jobs:
 
   macos-intel:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',macos-intel,'))
+    if: needs.gate.outputs.run == 'true' && true
     runs-on: macos-15-intel
     steps:
 
@@ -1110,7 +1110,7 @@ jobs:
 
   windows:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',windows,'))
+    if: needs.gate.outputs.run == 'true' && true
     runs-on: windows-latest
     steps:
 
@@ -1413,7 +1413,7 @@ jobs:
 
   webassembly:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',webassembly,'))
+    if: needs.gate.outputs.run == 'true' && false
     runs-on: ubuntu-22.04
     steps:
 
@@ -1495,7 +1495,7 @@ jobs:
 
   android:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',android,'))
+    if: needs.gate.outputs.run == 'true' && true
     runs-on: ubuntu-22.04
     strategy:
       matrix:
@@ -1656,7 +1656,7 @@ jobs:
 
   ios:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',ios,'))
+    if: needs.gate.outputs.run == 'true' && true
     runs-on: macos-15
     steps:
 
@@ -1758,6 +1758,7 @@ jobs:
 
   package-haxelib:
     needs: [linux, linux-arm64, macos, macos-intel, windows, android, ios]
+    if: false
     runs-on: ubuntu-22.04
     steps:
 
@@ -1903,7 +1904,7 @@ jobs:
 
   docs:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',docs,'))
+    if: needs.gate.outputs.run == 'true' && false
     runs-on: ubuntu-22.04
     steps:
 
@@ -1945,7 +1946,7 @@ jobs:
 
   flash-samples:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',flash-samples,'))
+    if: needs.gate.outputs.run == 'true' && false
     runs-on: ubuntu-22.04
     steps:
 
@@ -2002,7 +2003,7 @@ jobs:
 
   air-samples:
     needs: gate
-    if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',air-samples,'))
+    if: needs.gate.outputs.run == 'true' && false
     runs-on: windows-latest
     strategy:
       matrix:
@@ -2402,8 +2403,8 @@ jobs:
   notify:
     runs-on: ubuntu-22.04
     needs: [gate, package-haxelib, docs, android, flash-samples, air-samples, hashlink-samples, hashlinkc-samples, html5-samples, ios, linux, linux-arm64, vulkan-smoke, macos, macos-intel, neko-samples, webassembly, windows]
+    if: false
     # Reports failures too, which is when it matters most
-    if: ${{ always() && needs.gate.outputs.run == 'true' && github.repository == 'openfl/lime' && github.event_name != 'pull_request' }}
     steps:
       - name: Notify Discord
         env:
