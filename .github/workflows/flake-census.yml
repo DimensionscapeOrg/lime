@@ -1,0 +1,385 @@
+name: Flake census
+on:
+  push:
+    branches:
+      - scratch/8.4-flakes
+
+# Each OS builds its natives once, then many jobs run the whole unit suite at the same time through soak.py,
+# which counts each test's failures, and the last job adds the counts up. The full suite, not a list of timing
+# tests, as some failures only come after earlier classes have run
+env:
+  HAXE_VERSION: 4.2.5
+  HXCPP_NONINTERACTIVE: 1
+  RUNS: 2
+
+jobs:
+
+  natives-linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libx11-dev libxext-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libpulse-dev libmbedtls-dev libpng-dev libturbojpeg-dev libuv1-dev libvorbis-dev libvulkan-dev g++-12
+          echo "CXX=g++-12" >> $GITHUB_ENV
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+      - run: echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+      - uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            haxelib 4.2.0
+            StageWebView 1.1.1
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.0
+      - run: haxelib run libhxcpp setup
+      - uses: ./.github/actions/rebuild-lime-tools
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+      - run: haxelib run lime setup -alias -y -nocffi
+      - timeout-minutes: 60
+        run: |
+          lime rebuild linux -64 -release -nocolor -nocffi
+          lime rebuild hl -clean -release -nocolor -nocffi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: natives-linux
+          path: |
+            ndll/Linux64/
+            templates/bin/hl/Linux64/
+            !**/.gitignore
+          if-no-files-found: error
+
+  natives-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+      - run: echo "HAXEPATH=$Env:HAXE_STD_PATH\.." >> $Env:GITHUB_ENV
+      - uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.1
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            lime-mesa 1.0.0
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.0
+      - shell: bash
+        run: haxelib run libhxcpp setup
+      - uses: ./.github/actions/rebuild-lime-tools
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+      - run: haxelib run lime setup -alias -y -nocffi
+      - timeout-minutes: 60
+        run: |
+          lime rebuild windows -64 -release -nocolor -nocffi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          lime rebuild hl -clean -release -nocolor -nocffi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: natives-windows
+          path: |
+            ndll/Windows64/
+            templates/bin/hl/Windows64/
+            !**/.gitignore
+          if-no-files-found: error
+
+  natives-macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+      - run: echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+      - uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.1
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.0
+      - run: haxelib run libhxcpp setup
+      - run: |
+          haxelib dev lime ${{ github.workspace }}
+          haxelib run lime rebuild tools -nocolor -nocffi
+          haxelib run lime setup -alias -y -nocffi
+      - timeout-minutes: 60
+        run: lime rebuild macos -clean -release -arm64 -nocolor -nocffi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: natives-macos
+          path: |
+            ndll/MacArm64/
+            !**/.gitignore
+          if-no-files-found: error
+
+  soak-linux:
+    needs: natives-linux
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [neko, hl]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libx11-dev libxext-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libpulse-dev libmbedtls-dev libpng-dev libturbojpeg-dev libuv1-dev libvorbis-dev libvulkan-dev libgl1-mesa-dri
+          sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav xvfb x11-utils
+          sudo apt-get install -y openbox stalonetray dbus-x11 libayatana-appindicator3-1 pulseaudio pulseaudio-utils
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+      - run: echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+      - uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            haxelib 4.2.0
+            StageWebView 1.1.1
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.0
+      - uses: ./.github/actions/rebuild-lime-tools
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+      - run: haxelib run lime setup -alias -y -nocffi
+      - uses: actions/download-artifact@v7
+        with:
+          name: natives-linux
+      # An artifact keeps no file modes
+      - run: chmod +x templates/bin/hl/Linux64/* || true
+      - uses: actions/setup-python@v6
+        id: tls-python
+        with:
+          python-version: '3.12'
+      # As the CI job: two screens joined by Xinerama, a window manager, a tray, and PulseAudio's null sink
+      - run: |
+          Xvfb :99 -screen 0 1280x1024x24 -screen 1 1024x768x24 +xinerama +extension RANDR > /tmp/xvfb.log 2>&1 &
+          sleep 2
+          eval "$(DISPLAY=:99 dbus-launch --sh-syntax)"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          DISPLAY=:99 nohup openbox > /tmp/openbox.log 2>&1 &
+          DISPLAY=:99 nohup stalonetray > /tmp/stalonetray.log 2>&1 &
+          pulseaudio -D -n --exit-idle-time=-1 --load=module-native-protocol-unix --load="module-null-sink sink_name=lime_feed"
+          pactl set-default-sink lime_feed
+          sleep 2
+      - name: Soak the unit suite
+        working-directory: tests/unit
+        env:
+          DISPLAY: ":99"
+          LIME_TEST_DISPLAY: ":99"
+          LIME_TEST_PYTHON: ${{ steps.tls-python.outputs.python-path }}
+          ALSOFT_DRIVERS: "pulse,null"
+          LIME_TEST_CLIPBOARD: "1"
+          LIME_TEST_TRASH: "1"
+          LIME_TEST_NETWORK: "1"
+          LIME_TEST_WINDOW_MANAGER: "1"
+          LIME_TEST_MOUSE_LOCK: "1"
+        run: python3 soak.py --target ${{ matrix.target }} --pattern "." --runs "$RUNS" --timeout 1500 | tee soak.txt
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-linux-${{ matrix.target }}-${{ matrix.shard }}
+          path: tests/unit/soak.txt
+
+  soak-windows:
+    needs: natives-windows
+    runs-on: windows-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [neko, hl]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+      - run: echo "HAXEPATH=$Env:HAXE_STD_PATH\.." >> $Env:GITHUB_ENV
+      - uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.1
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            lime-mesa 1.0.0
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.0
+      - uses: ./.github/actions/rebuild-lime-tools
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+      - run: haxelib run lime setup -alias -y -nocffi
+      - uses: actions/download-artifact@v7
+        with:
+          name: natives-windows
+      - uses: actions/setup-python@v6
+        id: tls-python
+        with:
+          python-version: '3.12'
+      - working-directory: tests/unit
+        run: |
+          certutil -f -addstore Root fixtures\trusted-ca.pem
+          certutil -f -addstore Root fixtures\test-ca.pem
+          certutil -f -addstore Disallowed fixtures\test-ca.pem
+          echo "LIME_TEST_TRUST_SETTINGS=1" >> $Env:GITHUB_ENV
+      - name: Soak the unit suite
+        working-directory: tests/unit
+        shell: bash
+        env:
+          LIME_TEST_PYTHON: ${{ steps.tls-python.outputs.python-path }}
+          ALSOFT_DRIVERS: "null"
+          LIME_TEST_CLIPBOARD: "1"
+          LIME_TEST_TRASH: "1"
+          LIME_TEST_VOLUMES: "1"
+        run: python soak.py --target ${{ matrix.target }} --pattern "." --runs "$RUNS" --timeout 1500 | tee soak.txt
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-windows-${{ matrix.target }}-${{ matrix.shard }}
+          path: tests/unit/soak.txt
+
+  soak-macos:
+    needs: natives-macos
+    runs-on: macos-15
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [neko]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+      - run: echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+      - uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.1
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.0
+      - run: |
+          haxelib dev lime ${{ github.workspace }}
+          haxelib run lime rebuild tools -nocolor -nocffi
+          haxelib run lime setup -alias -y -nocffi
+      - uses: actions/download-artifact@v7
+        with:
+          name: natives-macos
+          # One folder uploaded is stored without its path
+          path: ndll/MacArm64
+      - uses: actions/setup-python@v6
+        id: tls-python
+        with:
+          python-version: '3.12'
+      - working-directory: tests/unit
+        run: |
+          sudo sqlite3 /var/db/auth.db "UPDATE rules SET class = 4 WHERE name = 'com.apple.trust-settings.admin'"
+          sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain fixtures/trusted-ca.pem
+          sudo security add-trusted-cert -d -r deny -k /Library/Keychains/System.keychain fixtures/test-ca.pem
+          echo "LIME_TEST_TRUST_SETTINGS=1" >> $GITHUB_ENV
+          defaults write NSGlobalDomain NSAppSleepDisabled -bool YES
+      - name: Soak the unit suite
+        working-directory: tests/unit
+        env:
+          LIME_TEST_PYTHON: ${{ steps.tls-python.outputs.python-path }}
+          ALSOFT_DRIVERS: "null"
+          LIME_TEST_CLIPBOARD: "1"
+          LIME_TEST_TRASH: "1"
+          LIME_TEST_NETWORK: "1"
+          LIME_TEST_VSYNC: "1"
+          LIME_TEST_APP_NAP: "off"
+        run: python3 soak.py --target ${{ matrix.target }} --pattern "." --runs "$RUNS" --timeout 1500 | tee soak.txt
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: soak-macos-${{ matrix.target }}-${{ matrix.shard }}
+          path: tests/unit/soak.txt
+
+  summary:
+    needs: [soak-linux, soak-windows, soak-macos]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: soak-*
+      - name: Count each test's failures across every run
+        shell: python3 {0}
+        run: |
+          import collections, glob, os, re
+          runs = collections.Counter()
+          failed = collections.defaultdict(collections.Counter)
+          message = {}
+          for path in sorted(glob.glob("soak-*/soak.txt")):
+              _, system, target, _ = os.path.dirname(path).split("-")
+              key = system + " " + target
+              test = None
+              for line in open(path, encoding="utf-8", errors="replace"):
+                  found = re.match(r"Run \d+/\d+ \([\d.]+ s\): (.*)", line)
+                  if found:
+                      runs[key] += 1
+                      if found.group(1).strip() != "passed":
+                          for name in found.group(1).split(", "):
+                              failed[name.strip()][key] += 1
+                      continue
+                  found = re.match(r"\s*\d+  (\S.*)", line)
+                  if found:
+                      test = found.group(1).strip()
+                      continue
+                  if test and line.startswith("       ") and test not in message:
+                      message[test] = line.strip()[:300]
+          keys = sorted(runs)
+          out = ["Runs: " + ", ".join("%s %d" % (key, runs[key]) for key in keys), "",
+                 "| test | " + " | ".join(keys) + " | first message |", "|---|" + "---|" * len(keys) + "---|"]
+          for test in sorted(failed, key=lambda name: -sum(failed[name].values())):
+              out.append("| %s | %s | %s |" % (test, " | ".join(str(failed[test][key] or "") for key in keys), message.get(test, "").replace("|", "/")))
+          text = "\n".join(out)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write(text + "\n")
