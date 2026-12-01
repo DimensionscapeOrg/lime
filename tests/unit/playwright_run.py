@@ -38,7 +38,10 @@ def main():
 
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
-        page = browser.new_page()
+        # GeolocationTest reads the browser's own location, which a page is given only once it is allowed, and expects
+        # mobile_run.py's LOCATION
+        context = browser.new_context(permissions=["geolocation"], geolocation={"latitude": 51.5007, "longitude": -0.1246, "accuracy": 5})
+        page = context.new_page()
         page.on("console", on_console)
         page.on("pageerror", lambda error: print("Page error: " + str(error), flush=True))
 

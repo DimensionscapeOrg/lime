@@ -1718,7 +1718,7 @@ jobs:
         working-directory: tests/unit
         timeout-minutes: 45
         run: |
-          lime build android -emulator -debug -verbose -nocolor -eval ${{ env.UTEST_ARGS }}
+          lime build android -emulator -debug -verbose -nocolor -eval -Dlime_test_location ${{ env.UTEST_ARGS }}
 
       - name: Enable KVM for the emulator
         if: matrix.ndk-version != 'stable'
@@ -1849,7 +1849,7 @@ jobs:
       - name: Build the unit tests for the iOS simulator
         working-directory: tests/unit
         timeout-minutes: 45
-        run: lime build ios -simulator -release -verbose -nocolor -eval ${{ env.UTEST_ARGS }}
+        run: lime build ios -simulator -release -verbose -nocolor -eval -Dlime_test_location ${{ env.UTEST_ARGS }}
 
       - name: Run the unit tests on an iOS simulator
         working-directory: tests/unit
