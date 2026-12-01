@@ -761,7 +761,7 @@ jobs:
   macos:
     needs: gate
     if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',macos,'))
-    runs-on: macos-15
+    runs-on: macos-latest
     steps:
 
       - uses: actions/checkout@v6
@@ -1787,7 +1787,7 @@ jobs:
   ios:
     needs: gate
     if: needs.gate.outputs.run == 'true' && (inputs.jobs == '' || inputs.jobs == null || contains(format(',{0},', inputs.jobs), ',ios,'))
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
 
       - uses: actions/checkout@v6
@@ -2224,7 +2224,7 @@ jobs:
     needs: package-haxelib
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
+        os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
 
@@ -2295,7 +2295,7 @@ jobs:
     needs: package-haxelib
     strategy:
       matrix:
-        os: [windows-latest, ubuntu-22.04, macos-15]
+        os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
 
@@ -2454,7 +2454,7 @@ jobs:
     strategy:
       matrix:
         haxe-version: [3.4.7, 4.2.5]
-        os: [windows-latest, ubuntu-22.04, macos-15]
+        os: [windows-latest, ubuntu-22.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
 
