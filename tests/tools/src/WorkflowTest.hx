@@ -106,13 +106,52 @@ class WorkflowTest extends Test
 		Assert.isTrue(scheduled, "no workflow runs tests/unit/soak.py on a schedule");
 	}
 
+	// The haxelib was packaged only once every test of every platform job had passed, and only the macos job, on an
+	// arm64 label that had no runners for a day, built the Apple silicon natives, so no package could be made. The
+	// package waits on the builds, not the tests: it runs unless the run was cancelled, and a missing native fails
+	// its download. A job of their own builds the Apple silicon natives, and runs no tests
+	public function testThePackageWaitsOnTheNativesAndNotTheTests():Void
+	{
+		var packaged = job("package-haxelib");
+		var needs = ~/(^|\n)    needs: \[([^\]]*)\]/;
+		var needed = needs.match(packaged) ? [for (name in needs.matched(2).split(",")) StringTools.trim(name)] : [];
+
+		Assert.isTrue(~/\n    if: \$\{\{ !cancelled\(\)/.match(packaged), "package-haxelib runs only when every job it needs passed its tests");
+		Assert.contains("macos-natives", needed, "package-haxelib doesn't need macos-natives: " + needed.join(", "));
+		Assert.isFalse(needed.indexOf("macos") > -1, "package-haxelib waits on the macos job's tests: " + needed.join(", "));
+		Assert.isFalse(packaged.indexOf("continue-on-error") > -1, "a download in package-haxelib goes on without its native");
+
+		// A run of package-haxelib alone has none of the natives it packages, so the input says which jobs to name with it
+		var jobsInput = ~/\n      jobs:\n        description: ([^\n]*)/;
+		Assert.isTrue(jobsInput.match(workflow), "the jobs input has no description");
+		if (jobsInput.match(workflow))
+		{
+			var said = jobsInput.matched(1);
+			var list = ~/([a-z0-9-]+(,[a-z0-9-]+)+)\s*$/;
+			var named = list.match(said) ? list.matched(1).split(",") : [];
+			for (name in needed)
+			{
+				if (name != "gate") Assert.isTrue(named.indexOf(name) > -1, "the jobs input doesn't say that a package run needs " + name + ": " + said);
+			}
+			Assert.isTrue(named.indexOf("package-haxelib") > -1, "the jobs input doesn't show a package run's list: " + said);
+		}
+
+		var natives = job("macos-natives");
+		Assert.isTrue(~/lime rebuild macos\b[^\n]*-arm64/.match(natives), "the macos-natives job doesn't build lime.ndll for arm64");
+		Assert.isTrue(natives.indexOf("name: MacArm64-NDLL") > -1 && natives.indexOf("name: MacArm64-Hashlink") > -1,
+			"the macos-natives job doesn't upload MacArm64-NDLL and MacArm64-Hashlink");
+		Assert.isFalse(~/lime test\b/.match(natives), "the macos-natives job runs tests, which the package would wait on");
+		Assert.isTrue(job("macos").indexOf("name: MacArm64-NDLL") > -1 && job("macos").indexOf("upload-artifact") == -1,
+			"the macos job doesn't take its natives from macos-natives, or uploads its own");
+	}
+
 	// The changelog adds -arm64 for HashLink/C on Apple silicon, with binaries from
 	// `lime rebuild hl -arm64`, but CI never builds, packages or uses them (#2616). The haxelib carries
 	// them, or the changelog says plainly that it doesn't and they must be rebuilt, as the issue takes
-	// either; the macOS job builds and uses them in both
+	// either; the macos-natives job builds them in both, and the macos job uses them
 	public function testHashLinkForAppleSiliconIsBuiltPackagedAndUsed():Void
 	{
-		Assert.isTrue(~/lime rebuild hl\b[^\n]*-arm64/.match(job("macos")), "the macos job doesn't run lime rebuild hl -arm64");
+		Assert.isTrue(~/lime rebuild hl\b[^\n]*-arm64/.match(job("macos-natives")), "the macos-natives job doesn't run lime rebuild hl -arm64");
 
 		var packaged = job("package-haxelib");
 		var notShipped = ~/(not|n't) (be )?(included|shipped|packaged|in the haxelib)/;
