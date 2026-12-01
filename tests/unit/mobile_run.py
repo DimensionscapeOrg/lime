@@ -99,6 +99,9 @@ def run_android(args):
     # A full run's log is more than the default buffer holds, so the start of the report was lost
     subprocess.run(["adb", "logcat", "-G", "16M"])
     subprocess.check_call(["adb", "logcat", "-c"])
+    # The emulator has a hardware keyboard, with which Android shows no keyboard on the screen, and the tests
+    # check that text input shows one
+    subprocess.run(["adb", "shell", "settings", "put", "secure", "show_ime_with_hard_keyboard", "1"])
     subprocess.check_call(["adb", "shell", "monkey", "-p", PACKAGE, "-c", "android.intent.category.LAUNCHER", "1"])
 
     def pid():
@@ -129,6 +132,9 @@ def run_ios(args):
         device = iphones[-1]["udid"]
         print("Using the " + iphones[-1]["name"] + " simulator, " + device, flush=True)
 
+    # With the Mac's keyboard connected to it, the simulator shows no keyboard on the screen, and the tests
+    # check that text input shows one
+    subprocess.run(["defaults", "write", "com.apple.iphonesimulator", "ConnectHardwareKeyboard", "-bool", "false"])
     subprocess.run(["xcrun", "simctl", "boot", device])
     subprocess.check_call(["xcrun", "simctl", "bootstatus", device, "-b"])
     print("Installing " + app, flush=True)
