@@ -475,6 +475,74 @@ class AudioSourceTest extends Test
 		#end
 	}
 
+	// The completion timer keeps to the clock, which is ahead of what the output has played, and stopped a sound
+	// OpenAL still played when it ran, cutting off its end and completing it early (#838)
+	@:timeout(5000)
+	public function testASoundStillPlayingWhenItsTimerRunsCompletesOnceOpenALHasStoppedIt(async:utest.Async):Void
+	{
+		if (!hasOutput("completions"))
+		{
+			async.done();
+			return;
+		}
+
+		// Half a second long
+		var source = new AudioSource(AudioBuffer.fromBytes(AudioBufferTest.createWAV(AudioBufferTest.tone(22050))));
+		source.play();
+		assertCompletesOnceOpenALHasStopped(source, "sound", async);
+	}
+
+	// Music is usually streamed, and a stream of known length that doesn't loop completes on the same timer (#838)
+	@:timeout(5000)
+	public function testAStreamStillPlayingWhenItsTimerRunsCompletesOnceOpenALHasStoppedIt(async:utest.Async):Void
+	{
+		// Half a second long
+		var source = playStream(0);
+		if (source == null)
+		{
+			async.done();
+			return;
+		}
+
+		Assert.notNull(timerOf(source), "the stream has no completion timer");
+		assertCompletesOnceOpenALHasStopped(source, "stream", async);
+	}
+
+	/**
+		Runs the completion timer of `source`, half a second long and just played, as the timer runs when the
+		clock is ahead of the output, and again while OpenAL still plays it, then waits for it to complete
+	**/
+	private static function assertCompletesOnceOpenALHasStopped(source:AudioSource, what:String, async:utest.Async):Void
+	{
+		var completed = false;
+		source.onComplete.add(function() completed = true);
+
+		@:privateAccess source.__backend.timer_onRun();
+		Assert.isFalse(completed, 'the $what completed while OpenAL still played it');
+		Assert.equals(AL.PLAYING, stateOf(source), 'OpenAL plays the $what on');
+
+		var started = Timer.stamp();
+		var ranAgain = false;
+		var poll = new Timer(10);
+		poll.run = function()
+		{
+			// A fifth of a second in, about 0.3 s of it is left by the clock, so OpenAL surely plays it still
+			if (!ranAgain && !completed && Timer.stamp() - started >= 0.2 && stateOf(source) == AL.PLAYING)
+			{
+				ranAgain = true;
+				@:privateAccess source.__backend.timer_onRun();
+				Assert.isFalse(completed, 'the $what completed when its timer ran again while OpenAL still played it');
+			}
+
+			if (!completed && Timer.stamp() - started < 3) return;
+
+			poll.stop();
+			Assert.isTrue(completed, 'the $what never completed');
+			source.dispose();
+			async.done();
+		};
+	}
+
 	private static function hasOutput(what:String):Bool
 	{
 		if (ALC.getCurrentContext() == null)
