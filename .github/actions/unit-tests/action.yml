@@ -32,8 +32,11 @@ runs:
       shell: pwsh
       working-directory: tests/unit
       run: |
+        # What the tests write to stderr, as an uncaught exception, goes in the log too, as text. GitHub's wrapper
+        # stops at the first error record, which each line of stderr is here
+        $ErrorActionPreference = 'Continue'
         New-Item -ItemType Directory -Force logs | Out-Null
-        lime test ${{ inputs.target }} -release -verbose -nocolor ${{ inputs.args }} | Tee-Object -FilePath "logs/${{ inputs.log }}.txt"
+        lime test ${{ inputs.target }} -release -verbose -nocolor ${{ inputs.args }} 2>&1 | ForEach-Object { "$_" } | Tee-Object -FilePath "logs/${{ inputs.log }}.txt"
         exit $LASTEXITCODE
 
     - name: Upload the log
