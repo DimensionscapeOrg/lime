@@ -37,6 +37,16 @@ class ProjectXMLParser extends HXProject
 	private var changedEnvironment:Map<String, Null<String>>;
 	private var changedHaxedefs:Map<String, Null<String>>;
 
+	/**
+		The haxelibs that a define takes from, which Lime doesn't depend on, each with its define and what it
+		gives. Lime 8.3 carried ANGLE's DLLs itself, so a project that defined `angle` built without one.
+	**/
+	private static var defineHaxelibs:Map<String, Array<String>> = [
+		"lime-angle" => ["angle", "ANGLE"],
+		"lime-mesa" => ["software-gl", "Mesa"],
+		"lime-moltenvk" => ["vulkan", "MoltenVK"]
+	];
+
 	private static var doubleVarMatch = new EReg("\\$\\${(.*?)}", "");
 	private static var varMatch = new EReg("\\${(.*?)}", "");
 
@@ -1307,6 +1317,13 @@ class ProjectXMLParser extends HXProject
 						}
 						else
 						{
+							if (!optional && defineHaxelibs.exists(name) && Haxelib.getPath(haxelib) == "")
+							{
+								var define = defineHaxelibs.get(name);
+								Log.error("The \"" + define[0] + "\" define takes " + define[1] + " from the " + name
+									+ " haxelib, which is not installed. Install it with \"haxelib install " + name + "\", or build without the define.");
+							}
+
 							path = Haxelib.getPath(haxelib, !optional);
 
 							if (optional && path == "")
