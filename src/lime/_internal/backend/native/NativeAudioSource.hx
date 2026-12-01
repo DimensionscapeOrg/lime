@@ -1669,6 +1669,29 @@ class NativeAudioSource
 
 	private function timer_onRun():Void
 	{
+		completeOnceStopped(Timer.stamp());
+	}
+
+	// The completion timer keeps to the clock, which is ahead of what the output has played by its latency, so a
+	// sound that OpenAL still plays is waited for, where stopping it cut off its last milliseconds and completed it
+	// early (#838). A stream waits too, on this timer, which keeps the stream timer from completing it meanwhile; a
+	// stream that loops has no completion timer. A loop starts again as before. A source that doesn't stop within a
+	// second, as one held on a lost output, completes on the clock as before.
+	private function completeOnceStopped(waitStart:Float):Void
+	{
+		if (loops <= 0
+			&& handle != null
+			&& Timer.stamp() - waitStart < 1
+			&& AL.__getSourceInt(handle, AL.SOURCE_STATE) == AL.PLAYING)
+		{
+			var remaining = Std.int((getLength() - getCurrentTime()) / getPitch());
+
+			if (timer != null) timer.stop();
+			timer = new Timer(remaining > 5 ? remaining : 5);
+			timer.run = completeOnceStopped.bind(waitStart);
+			return;
+		}
+
 		if (loops > 0)
 		{
 			playing = false;
