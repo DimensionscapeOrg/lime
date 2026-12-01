@@ -4,6 +4,36 @@ import haxe.io.Bytes;
 import lime._internal.backend.native.NativeCFFI;
 import lime.app.Application;
 
+/**
+	Values kept by key between runs of the application, encrypted by the
+	system, for secrets such as sign-in tokens. It is Adobe AIR's
+	`EncryptedLocalStore`.
+
+	The values belong to the application, by its package name
+	(`meta.packageName`, from the project's `<meta package="..." />`). The
+	package name is set just after the application is made, so the values
+	can't be read or kept before then, as in the constructor of a Lime
+	application's main class.
+
+	Each system keeps them its own way:
+
+	- macOS and iOS: in the Keychain, as generic passwords whose service is the
+	  package name and whose account is the key.
+	- Windows: each in a file of its own in a `SecureStorage` folder of
+	  `System.applicationStorageDirectory`, encrypted with DPAPI for the user.
+	- Linux: in the Secret Service, as GNOME Keyring and KDE Wallet keep it,
+	  through libsecret, where it is installed.
+	- Android 6.0 and later: in the application's own preferences, encrypted
+	  with an AES key that the Android Keystore holds.
+
+	Where there is no such store, as on HTML5, whose browsers have none, on
+	Android before 6.0, and on Linux without libsecret or a running keyring,
+	`isSupported` is `false`, `get()` gives `null` and the others give `false`.
+
+	Each call waits for the system, which may ask the user to unlock a keyring.
+	The store is meant for small values, which are kept and read whole. Only
+	the values are encrypted, not the keys.
+**/
 #if !lime_debug
 @:fileXml('tags="haxe,release"')
 @:noDebug
@@ -11,8 +41,16 @@ import lime.app.Application;
 @:access(lime._internal.backend.native.NativeCFFI)
 class SecureStorage
 {
+	/**
+		Whether the system has a secure store the application can use.
+	**/
 	public static var isSupported(get, never):Bool;
 
+	/**
+		Removes every value the application keeps.
+
+		@return	`true` where the application keeps no value afterwards
+	**/
 	public static function clear():Bool
 	{
 		#if (lime_cffi && !macro)
@@ -24,6 +62,14 @@ class SecureStorage
 		#end
 	}
 
+	/**
+		The value kept for `key`.
+
+		@param	key	The key the value was kept for
+		@return	The value, or `null` where `key` has none, or where its value
+		can't be read, as after the application's data was restored on another
+		device, whose system can't decrypt it
+	**/
 	public static function get(key:String):Bytes
 	{
 		#if (lime_cffi && !macro)
@@ -38,6 +84,13 @@ class SecureStorage
 		return null;
 	}
 
+	/**
+		Removes the value kept for `key`.
+
+		@param	key	The key whose value is removed
+		@return	`true` where `key` has no value afterwards, as for a key that
+		had none
+	**/
 	public static function remove(key:String):Bool
 	{
 		#if (lime_cffi && !macro)
@@ -49,6 +102,13 @@ class SecureStorage
 		#end
 	}
 
+	/**
+		Keeps `value` for `key`, in place of any value it had.
+
+		@param	key	Any string but an empty one or one with a zero character
+		@param	value	The bytes to keep, which may be empty, but not `null`
+		@return	`true` where the value was kept
+	**/
 	public static function set(key:String, value:Bytes):Bool
 	{
 		#if (lime_cffi && !macro)
