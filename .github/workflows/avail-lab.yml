@@ -1,0 +1,40 @@
+name: Lab Apple availability check
+on:
+  push:
+    branches: [scratch/8.4-final-batch-avail]
+
+jobs:
+
+  # Scratch lab: only the macos job's availability check, with HashLink's and hxcpp's headers on its include path,
+  # at the integration branch's tip, on an Intel Mac
+  availability:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+
+      - uses: actions/checkout@v6
+
+      - name: Check out HashLink
+        run: git submodule update --init --depth 1 project/lib/hashlink
+
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+
+      - name: Install libhxcpp
+        run: |
+          haxelib install libhxcpp 6.0.4 --quiet
+          haxelib run libhxcpp setup
+          echo "hxcpp: $(haxelib libpath hxcpp)"
+
+      - name: Check that Apple sources guard APIs newer than they are built for
+        run: |
+          failed=0
+          for file in project/src/media/AudioInputPermission.mm project/src/media/CameraCaptureApple.mm project/src/system/GeolocationApple.mm; do
+            echo "$file"
+            # The location's header reaches Lime's CFFI header, which includes HashLink's and hxcpp's
+            clang++ -fsyntax-only -x objective-c++ -std=c++17 -arch x86_64 -mmacosx-version-min=10.13 -DHX_MACOS \
+              -Werror=unguarded-availability-new -Iproject/include -Iproject/lib/hashlink/src \
+              -I"$(haxelib libpath hxcpp)include" "$file" || failed=1
+          done
+          exit $failed
