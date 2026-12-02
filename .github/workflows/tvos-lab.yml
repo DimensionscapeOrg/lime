@@ -1,0 +1,71 @@
+name: Lab tvOS rebuild
+on:
+  push:
+    branches: [scratch/8.4-final-batch-tvos]
+
+jobs:
+
+  # Scratch lab for #2749: only lime rebuild tvos, on an Intel Mac, which must pass and give liblime.appletvsim-64.a,
+  # with every appletvsim build naming x86_64
+  tvos:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+
+      - name: Set HAXEPATH
+        run: |
+          echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+
+      - name: Install Haxe dependencies
+        uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.2
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.4
+
+      - name: Set up libhxcpp
+        shell: bash
+        run: haxelib run libhxcpp setup
+
+      - name: Build the Lime tools
+        run: |
+          haxelib dev lime ${{ github.workspace }}
+          haxelib run lime rebuild tools -nocolor -nocffi
+          haxelib run lime setup -alias -y -nocffi
+
+      - name: Rebuild Lime (tvOS)
+        timeout-minutes: 75
+        shell: bash
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          lime rebuild tvos -release -verbose -nocolor -eval 2>&1 | tee tvos.log
+          echo "took $(( $(date +%s) - start )) s"
+
+      - name: Check the tvOS libraries
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          ls -l ndll/AppleTV/
+          for library in ndll/AppleTV/*.a; do lipo -info "$library"; done
+          # Each hxcpp build of the rebuild and the architecture it names
+          grep "Running command: haxelib run hxcpp" tvos.log | grep -o -- "-Dappletv[a-z]* \|-DHXCPP_[A-Z0-9_]*" | paste -sd' ' -
+          grep "Running command: haxelib run hxcpp" tvos.log | cut -c1-220
+          test -f ndll/AppleTV/liblime.appletvsim-64.a
+          test -f ndll/AppleTV/liblime.appletvos-64.a
+          test ! -e ndll/AppleTV/liblime.appletvsim.a
