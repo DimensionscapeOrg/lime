@@ -1,0 +1,122 @@
+name: Lab Linux capture, geolocation and secure storage
+on:
+  push:
+    branches: [scratch/8.4-final-batch-linux]
+
+env:
+  HXCPP_NONINTERACTIVE: 1
+
+jobs:
+
+  # Scratch lab: #2748's ALCCaptureTest against a virtual microphone, with GeolocationTest and SecureStorageTest against
+  # a keyring, on C++ and HashLink on Linux, the targets they have run on nowhere, with the natives rebuilt once
+  linux:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgl1-mesa-dev libglu1-mesa-dev libasound2-dev libx11-dev libxext-dev libxi-dev libxrandr-dev libxinerama-dev libxcursor-dev libpulse-dev libmbedtls-dev libpng-dev libturbojpeg-dev libuv1-dev libvorbis-dev libvulkan-dev
+          sudo apt-get install -y gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-libav xvfb libgl1-mesa-dri
+          sudo apt-get install -y g++-12
+          echo "CXX=g++-12" >> $GITHUB_ENV
+
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+
+      - name: Set HAXEPATH
+        run: |
+          echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+
+      - name: Install Haxe dependencies
+        uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            haxelib 4.2.0
+            StageWebView 1.1.2
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.4
+
+      - name: Set up libhxcpp
+        shell: bash
+        run: haxelib run libhxcpp setup
+
+      - uses: ./.github/actions/rebuild-lime-tools
+        with:
+          haxe-version: 4.3.7
+
+      - name: Set up Lime
+        run: |
+          haxelib run lime setup -alias -y -nocffi
+
+      - name: Rebuild Lime (Linux 64-bit and HashLink)
+        timeout-minutes: 90
+        run: |
+          lime rebuild linux -64 -release -nocolor -nocffi
+          lime rebuild hl -clean -release -nocolor -nocffi
+
+      - name: Start a display
+        run: |
+          sudo apt-get install -y dbus-x11
+          Xvfb :99 -screen 0 1280x1024x24 > /tmp/xvfb.log 2>&1 &
+          sleep 2
+          eval "$(DISPLAY=:99 dbus-launch --sh-syntax)"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+
+      - name: Start a keyring
+        run: |
+          sudo apt-get install -y gnome-keyring libsecret-tools
+          printf 'lime' | gnome-keyring-daemon --unlock --components=secrets
+          printf 'kept' | timeout 30 secret-tool store --label "Lime CI keyring check" lime-ci check
+          test "$(timeout 30 secret-tool lookup lime-ci check)" = "kept"
+          timeout 30 secret-tool clear lime-ci check
+          echo "LIME_TEST_SECURE_STORAGE=1" >> "$GITHUB_ENV"
+
+      - name: Start a virtual microphone
+        run: |
+          sudo apt-get install -y pulseaudio pulseaudio-utils gstreamer1.0-tools
+          pulseaudio -D -n --exit-idle-time=-1 --load=module-native-protocol-unix --load="module-null-sink sink_name=lime_feed"
+          pactl set-default-sink lime_feed
+          pactl set-default-source lime_feed.monitor
+          nohup gst-launch-1.0 -q audiotestsrc is-live=true freq=440 volume=0.5 ! audioconvert ! pulsesink device=lime_feed > /tmp/mic-feed.log 2>&1 &
+          echo "LIME_TEST_MICROPHONE=1" >> "$GITHUB_ENV"
+          sleep 2
+
+      - name: Run the tests on C++
+        if: ${{ !cancelled() }}
+        working-directory: tests/unit
+        timeout-minutes: 45
+        env:
+          DISPLAY: ":99"
+          ALSOFT_DRIVERS: "pulse,null"
+        shell: bash
+        run: |
+          set -o pipefail
+          lime test linux -release -nocolor "-DUTEST_PATTERN=ALCCaptureTest|GeolocationTest|SecureStorageTest" 2>&1 | tee cpp.log
+          grep -q "results: ALL TESTS OK" cpp.log
+
+      - name: Run the tests on HashLink
+        if: ${{ !cancelled() }}
+        working-directory: tests/unit
+        timeout-minutes: 30
+        env:
+          DISPLAY: ":99"
+          ALSOFT_DRIVERS: "pulse,null"
+        shell: bash
+        run: |
+          set -o pipefail
+          lime test hl -release -nocolor "-DUTEST_PATTERN=ALCCaptureTest|GeolocationTest|SecureStorageTest" 2>&1 | tee hl.log
+          grep -q "results: ALL TESTS OK" hl.log
