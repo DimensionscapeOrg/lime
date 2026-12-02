@@ -195,6 +195,28 @@ class WorkflowTest extends Test
 		}
 	}
 
+	// The unit tests past 24.8 days run the whole suite with the clock past 2^31 ms, which grew past the step's ten
+	// minutes once the leak tests measured in rounds, and the video smoke test and the samples after it then went
+	// unrun, as they ran only while every step before them passed. The step has the time of the suite, and each step of
+	// the linux job runs unless the run was cancelled
+	public function testTheLinuxStepPast24Point8DaysHasTimeForTheSuiteAndTheStepsAfterItRun():Void
+	{
+		var linux = job("linux");
+		var past = ~/name: Run unit tests past 24\.8 days\n        if: [^\n]*\n(        #[^\n]*\n)*        timeout-minutes: ([0-9]+)/;
+		Assert.isTrue(past.match(linux), "the linux job has no time limit for its unit tests past 24.8 days");
+		if (past.match(linux)) Assert.isTrue(Std.parseInt(past.matched(2)) >= 20, "the unit tests past 24.8 days have " + past.matched(2) + " minutes for the whole suite");
+
+		for (step in linux.split("\n      - "))
+		{
+			var condition = ~/\n        if: \$\{\{ ([^\n]*) \}\}/;
+			if (condition.match(step))
+			{
+				Assert.isTrue(condition.matched(1).indexOf("!cancelled()") > -1 || condition.matched(1).indexOf("always()") > -1,
+					"a step of the linux job is skipped once a step before it fails: " + step.split("\n")[0]);
+			}
+		}
+	}
+
 	// The HashLink runtime for Apple silicon carries the Homebrew libraries it loads, whose names the tools change,
 	// which left their signatures invalid, and Apple silicon loads no arm64 code with an invalid signature; nothing
 	// ran that runtime to see it. Those libraries also set the oldest macOS it loads on, and `brew install` on the
