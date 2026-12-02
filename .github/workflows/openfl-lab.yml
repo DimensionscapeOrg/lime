@@ -1,0 +1,69 @@
+name: Lab OpenFL nativewindow on macOS
+on:
+  push:
+    branches: [scratch/8.4-final-batch-openfl]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+
+  # Scratch lab: whether a timer fires after a window closes on macOS (openfl#2958's NativeWindowTest.test_closing),
+  # with OpenFL develop's nativewindow tests on Neko, against Lime at this commit and the Mac64 natives run 46755693832
+  # built from it, so nothing native is rebuilt
+  nativewindow:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+
+      - uses: actions/checkout@v6
+
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+
+      - name: Set HAXEPATH
+        run: |
+          echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+
+      - name: Install Haxe dependencies
+        uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.2
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.4
+
+      - name: Build the Lime tools
+        run: |
+          haxelib dev lime ${{ github.workspace }}
+          haxelib run lime rebuild tools -nocolor -nocffi
+          haxelib run lime setup -alias -y -nocffi
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: Mac64-NDLL
+          path: ndll/Mac64/
+          run-id: 46755693832
+          github-token: ${{ github.token }}
+
+      - name: Run OpenFL's nativewindow tests on Neko
+        env:
+          SDL_AUDIODRIVER: disk
+          ALSOFT_DRIVERS: "null"
+        shell: bash
+        run: |
+          set -o pipefail
+          ls -l ndll/Mac64/
+          git clone --depth 1 --branch develop https://github.com/openfl/openfl "$RUNNER_TEMP/openfl"
+          git -C "$RUNNER_TEMP/openfl" log --oneline -1
+          cd "$RUNNER_TEMP/openfl/tests/nativewindow"
+          lime test neko -nocolor 2>&1 | tee "$RUNNER_TEMP/nativewindow.log"
+          grep -q "results: ALL TESTS OK" "$RUNNER_TEMP/nativewindow.log"
