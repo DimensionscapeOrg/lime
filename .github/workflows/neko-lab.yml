@@ -1,0 +1,128 @@
+# Scratch lab: the neko-samples matrix, every leg, with the package of run 46788995883 and this tree's Haxe sources (src/ added to the sparse checkout)
+name: Lab neko samples on Haxe 3.4.7 and 4.2.5
+'on':
+  push:
+    branches:
+    - scratch/8.4-final-batch-neko
+permissions:
+  contents: read
+  actions: read
+env:
+  UTEST_ARGS: ${{ inputs.tests != '' && format('"-DUTEST_PATTERN={0}" -Dlime_test_narrowed_by_input', inputs.tests) || '' }}
+  HAXE_VERSION: 4.3.7
+  HXCPP_COMPILE_CACHE: ${{ github.workspace }}/.hxcpp_cache
+  HXCPP_NONINTERACTIVE: 1
+jobs:
+  neko-samples:
+    strategy:
+      matrix:
+        haxe-version:
+        - 3.4.7
+        - 4.2.5
+        os:
+        - windows-latest
+        - ubuntu-22.04
+        - macos-15-intel
+      fail-fast: false
+    runs-on: ${{ matrix.os }}
+    steps:
+    - uses: krdlab/setup-haxe@v2
+      with:
+        haxe-version: ${{ matrix.haxe-version }}
+    - name: Set HAXEPATH (Windows)
+      if: runner.os == 'Windows'
+      run: 'echo "HAXEPATH=$Env:HAXE_STD_PATH\.." >> $Env:GITHUB_ENV
+
+        '
+    - name: Set HAXEPATH (Mac/Linux)
+      if: runner.os != 'Windows'
+      run: 'echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+
+        '
+    - uses: actions/checkout@v6
+      with:
+        sparse-checkout: '.github/actions/
+
+          tests/unit/
+
+          src/
+
+          '
+        sparse-checkout-cone-mode: false
+    - name: Install Haxe dependencies
+      uses: ./.github/actions/install-haxelib-libraries
+      with:
+        libraries: 'native-desktop 1.2.2
+
+          native-ipc 1.0.0
+
+          StageWebView 1.1.2
+
+          wsproto 1.1.2
+
+          hxp 1.3.1
+
+          format 3.8.0
+
+          utest 1.13.2
+
+          '
+    - name: Install Haxe dependencies from git
+      shell: bash
+      run: 'haxelib git lime-samples https://github.com/openfl/lime-samples --quiet
+
+        '
+    - uses: actions/download-artifact@v8
+      with:
+        name: lime-haxelib
+        path: lime-haxelib
+        run-id: 46788995883
+        github-token: ${{ github.token }}
+    - name: Use this tree's Haxe sources in the package
+      shell: bash
+      run: 'rm -rf lime-haxelib/src
+
+        cp -R src lime-haxelib/src
+
+        '
+    - name: Prepare Lime
+      run: 'haxelib dev lime lime-haxelib
+
+        haxelib run lime setup -alias -y -nocffi
+
+        '
+    - name: Build the unit tests
+      if: matrix.haxe-version == '4.2.5' && runner.os == 'Linux'
+      working-directory: tests/unit
+      run: 'lime build neko -release -verbose -nocolor
+
+        lime build hl -release -verbose -nocolor
+
+        '
+    - name: Build HelloWorld sample
+      run: 'lime create HelloWorld -verbose -nocolor
+
+        lime build HelloWorld neko -release -verbose -nocolor
+
+        '
+    - name: Build a .hxp project
+      shell: bash
+      run: "mkdir -p HxpProject/Source\ncat > HxpProject/project.hxp <<'EOF'\nimport hxp.Haxelib;\nimport lime.tools.HXProject;\n\nclass Project extends HXProject\n{\n\tpublic function new()\n\t{\n\t\tsuper();\n\t\tmeta.title = \"Hxp Project\";\n\t\tapp.main = \"Main\";\n\t\tapp.file = \"HxpProject\";\n\t\tsources.push(\"Source\");\n\t\thaxelibs.push(new Haxelib(\"lime\"));\n\t}\n}\nEOF\nprintf 'class Main extends lime.app.Application {}\\n' > HxpProject/Source/Main.hx\nlime build HxpProject/project.hxp neko -release -verbose -nocolor\n"
+    - name: Build SimpleImage sample
+      run: 'lime create SimpleImage -verbose -nocolor
+
+        lime build SimpleImage neko -release -verbose -nocolor
+
+        '
+    - name: Build SimpleAudio sample
+      run: 'lime create SimpleAudio -verbose -nocolor
+
+        lime build SimpleAudio neko -release -verbose -nocolor
+
+        '
+    - name: Build SimpleVideo sample
+      run: 'lime create SimpleVideo -verbose -nocolor
+
+        lime build SimpleVideo neko -release -verbose -nocolor
+
+        '
