@@ -1,0 +1,123 @@
+# Scratch lab: VideoSourceTest alone on the Android emulator (r28c), on the Android natives of run 46788995883 (#2761)
+name: Lab Android emulator VideoSourceTest
+'on':
+  push:
+    branches:
+    - scratch/8.4-final-batch-android
+permissions:
+  contents: read
+  actions: read
+env:
+  UTEST_ARGS: '"-DUTEST_PATTERN=VideoSourceTest" -Dlime_test_narrowed_by_input'
+  HAXE_VERSION: 4.3.7
+  HXCPP_COMPILE_CACHE: ${{ github.workspace }}/.hxcpp_cache
+  HXCPP_NONINTERACTIVE: 1
+jobs:
+  android:
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ndk-version:
+        - r28c
+    steps:
+    - uses: actions/checkout@v6
+      with:
+        submodules: true
+    - name: Install Android NDK
+      uses: nttld/setup-ndk@v1
+      id: setup-ndk
+      if: matrix.ndk-version != 'stable'
+      with:
+        ndk-version: ${{ matrix.ndk-version }}
+    - uses: actions/setup-java@v5
+      with:
+        distribution: zulu
+        java-version: 17
+    - uses: krdlab/setup-haxe@v2
+      with:
+        haxe-version: ${{ env.HAXE_VERSION }}
+    - name: Set HAXEPATH
+      run: 'echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+
+        '
+    - name: Install Haxe dependencies
+      uses: ./.github/actions/install-haxelib-libraries
+      with:
+        libraries: 'native-desktop 1.2.2
+
+          native-ipc 1.0.0
+
+          StageWebView 1.1.2
+
+          wsproto 1.1.2
+
+          format 3.8.0
+
+          hxp 1.3.1
+
+          libhxcpp 6.0.4
+
+          utest 1.13.2
+
+          '
+    - name: Set up libhxcpp
+      shell: bash
+      run: haxelib run libhxcpp setup
+    - name: Prepare Lime
+      run: 'haxelib dev lime ${{ github.workspace }}
+
+        haxelib run lime setup -alias -y -nocffi -eval
+
+        '
+    - name: Configure Android support
+      run: 'lime config ANDROID_SDK $ANDROID_HOME -eval
+
+        lime config ANDROID_NDK_ROOT ${{ env.LIME_NDK_ROOT }} -eval
+
+        lime config JAVA_HOME $JAVA_HOME -eval
+
+        lime config ANDROID_SETUP true -eval
+
+        lime config -eval
+
+        '
+      env:
+        LIME_NDK_ROOT: ${{ matrix.ndk-version == 'stable' && '$ANDROID_NDK_ROOT' || steps.setup-ndk.outputs.ndk-path }}
+    - uses: actions/download-artifact@v8
+      with:
+        name: Android-NDLL
+        path: ndll/Android/
+        run-id: 46788995883
+        github-token: ${{ github.token }}
+    - name: Build the unit tests for the Android emulator
+      if: matrix.ndk-version != 'stable'
+      working-directory: tests/unit
+      timeout-minutes: 45
+      run: 'lime build android -emulator -debug -verbose -nocolor -eval -Dlime_test_location ${{ env.UTEST_ARGS }}
+
+        '
+    - name: Enable KVM for the emulator
+      if: matrix.ndk-version != 'stable'
+      run: 'echo ''KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"'' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+
+        sudo udevadm control --reload-rules
+
+        sudo udevadm trigger --name-match=kvm
+
+        '
+    - name: Run the unit tests on an Android emulator
+      if: matrix.ndk-version != 'stable'
+      timeout-minutes: 60
+      uses: reactivecircus/android-emulator-runner@v2
+      with:
+        api-level: 30
+        arch: x86_64
+        disable-animations: true
+        emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim
+        script: python3 tests/unit/mobile_run.py android --timeout 3000 --ndk ${{ steps.setup-ndk.outputs.ndk-path }}
+    - uses: actions/upload-artifact@v7
+      if: ${{ failure() && matrix.ndk-version != 'stable' && hashFiles('tests/unit/bin/android/crash/*') != '' }}
+      with:
+        name: android-emulator-crash-${{ matrix.ndk-version }}
+        path: tests/unit/bin/android/crash/
