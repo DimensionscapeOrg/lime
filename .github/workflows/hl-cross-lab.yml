@@ -1,0 +1,173 @@
+name: Lab HashLink runtime cross-build
+on:
+  push:
+    branches: [scratch/8.4-final-batch-hlcross]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  HXCPP_NONINTERACTIVE: 1
+
+jobs:
+
+  # Scratch, third try (second run, the check reading every file): whether the Apple silicon HashLink runtime builds on an Intel runner against arm64 bottles taken
+  # from formulae.brew.sh's records and ghcr, unpacked into /opt/homebrew (the prefix BuildHashlink.xml and the bundling step
+  # know, unused on an Intel runner, whose own Homebrew is /usr/local). Only the runtime is built: project/Build.xml is
+  # set aside so lime rebuild hl stops after bundling the runtime's Homebrew libraries; lime.hdll is the same code as
+  # lime.ndll, which cross-built in run 46771467863
+  runtime:
+    runs-on: macos-15-intel
+    timeout-minutes: 40
+    steps:
+
+      - uses: actions/checkout@v6
+
+      - name: Check out HashLink and mbedTLS
+        run: git submodule update --init --recursive --depth 1 project/lib/hashlink project/lib/mbedtls
+
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+
+      - name: Set HAXEPATH
+        run: |
+          echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+
+      - name: Install Haxe dependencies
+        uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.2
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            format 3.8.0
+            hxp 1.3.1
+            libhxcpp 6.0.4
+
+      - name: Set up libhxcpp
+        shell: bash
+        run: haxelib run libhxcpp setup
+
+      - name: Build the Lime tools
+        run: |
+          haxelib dev lime ${{ github.workspace }}
+          haxelib run lime rebuild tools -nocolor -nocffi
+          haxelib run lime setup -alias -y -nocffi
+
+      - name: Unpack arm64 bottles from formulae.brew.sh into /opt/homebrew
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /opt/homebrew
+          sudo chown -R "$(whoami)" /opt/homebrew
+          mkdir -p /opt/homebrew/Cellar /opt/homebrew/opt /opt/homebrew/lib /opt/homebrew/include /tmp/bottles
+          queue="jpeg-turbo libpng libuv libvorbis libogg"
+          done_list=""
+          while [ -n "$queue" ]; do
+            formula="${queue%% *}"; queue="${queue#"$formula"}"; queue="${queue# }"
+            case " $done_list " in *" $formula "*) continue;; esac
+            done_list="$done_list $formula"
+            curl -fsSL "https://formulae.brew.sh/api/formula/$formula.json" -o "/tmp/bottles/$formula.json"
+            # The oldest macOS an arm64 bottle is built for, as that bottle's libraries set the runtime's floor
+            read -r tag url sha cellar deps < <(python3 - "/tmp/bottles/$formula.json" <<'EOF'
+          import json, sys
+          record = json.load(open(sys.argv[1]))
+          files = record["bottle"]["stable"]["files"]
+          print(" ".join(sorted(tag for tag in files if tag.startswith("arm64"))), file=sys.stderr)
+          for tag in ["arm64_big_sur", "arm64_monterey", "arm64_ventura", "arm64_sonoma", "arm64_sequoia", "arm64_tahoe"]:
+              if tag in files:
+                  print(tag, files[tag]["url"], files[tag]["sha256"], files[tag]["cellar"], ",".join(record["dependencies"]) or "-")
+                  break
+          EOF
+            )
+            echo "$formula ${tag} (cellar $cellar, depends on $deps)"
+            curl -fsSL -H "Authorization: Bearer QQ==" -o "/tmp/bottles/$formula.tar.gz" "$url"
+            echo "$sha  /tmp/bottles/$formula.tar.gz" | shasum -a 256 -c -
+            tar -xzf "/tmp/bottles/$formula.tar.gz" -C /opt/homebrew/Cellar
+            version="$(ls "/opt/homebrew/Cellar/$formula" | head -1)"
+            ln -sfn "../Cellar/$formula/$version" "/opt/homebrew/opt/$formula"
+            if [ -d "/opt/homebrew/Cellar/$formula/$version/include" ]; then
+              cp -R "/opt/homebrew/Cellar/$formula/$version/include/." /opt/homebrew/include/
+            fi
+            for library in "/opt/homebrew/Cellar/$formula/$version/lib/"*.dylib; do
+              ln -sf "$library" /opt/homebrew/lib/
+            done
+            if [ "$deps" != "-" ]; then queue="$queue ${deps//,/ }"; queue="${queue# }"; fi
+          done
+          # A bottle keeps placeholders where Homebrew writes the prefix it pours into, and its libraries are signed
+          # again once their names change, as Homebrew does when it pours one
+          for library in $(find /opt/homebrew/Cellar -name "*.dylib" -type f); do
+            id="$(otool -D "$library" | tail -1)"
+            id="${id//@@HOMEBREW_PREFIX@@//opt/homebrew}"
+            id="${id//@@HOMEBREW_CELLAR@@//opt/homebrew/Cellar}"
+            install_name_tool -id "$id" "$library" 2>/dev/null
+            for dependency in $(otool -L "$library" | tail -n +2 | awk '{print $1}' | grep '@@HOMEBREW' || true); do
+              changed="${dependency//@@HOMEBREW_PREFIX@@//opt/homebrew}"
+              changed="${changed//@@HOMEBREW_CELLAR@@//opt/homebrew/Cellar}"
+              install_name_tool -change "$dependency" "$changed" "$library" 2>/dev/null
+            done
+            codesign -f -s - "$library" 2>/dev/null
+            echo "$(basename "$library"): $(lipo -archs "$library"), $(vtool -show-build "$library" | awk '/minos/ {print "minos " $2}' | head -1)"
+          done
+
+      - name: Build the HashLink runtime for arm64
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -o pipefail
+          mv project/Build.xml project/Build.xml.aside
+          start=$(date +%s)
+          lime rebuild hl -release -arm64 -nocolor -verbose -nocffi 2>&1 | tee hl-arm64.log
+          echo "took $(( $(date +%s) - start )) s"
+          mv project/Build.xml.aside project/Build.xml
+
+      - name: What the arm64 runtime loads
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cd templates/bin/hl/MacArm64
+          ls -l
+          for file in $(ls | grep -v "\.hash$"); do
+            echo "== $file: $(lipo -archs "$file" 2>/dev/null), $(vtool -show-build "$file" 2>/dev/null | awk '/minos/ {print "minos " $2}' | head -1), $(codesign -v "$file" 2>&1 && echo signed)"
+            otool -L "$file" | tail -n +2 | awk '{print "   " $1}'
+            otool -l "$file" | awk '/LC_RPATH/ {getline; getline; print "   rpath " $2}'
+          done
+          echo "Homebrew or /usr/local paths left:"
+          ! (for file in $(ls | grep -v "\.hash$"); do otool -L "$file" | tail -n +2; done | grep -E "/opt/homebrew|/usr/local")
+
+      - uses: actions/download-artifact@v8
+        if: ${{ !cancelled() }}
+        with:
+          name: Mac64-Hashlink
+          path: Mac64-Hashlink
+          run-id: 46755693832
+          github-token: ${{ github.token }}
+
+      - name: What the Intel runtime of run 46755693832 loads
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          cd Mac64-Hashlink
+          ls -l
+          for file in *; do
+            echo "== $file: $(lipo -archs "$file" 2>/dev/null), $(vtool -show-build "$file" 2>/dev/null | awk '/minos/ {print "minos " $2}' | head -1)"
+            otool -L "$file" | tail -n +2 | awk '{print "   " $1}'
+          done
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: MacArm64-Hashlink
+          path: templates/bin/hl/MacArm64
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: hl-arm64-log
+          path: hl-arm64.log
+          if-no-files-found: warn
