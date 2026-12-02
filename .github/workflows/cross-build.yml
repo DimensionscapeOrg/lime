@@ -1,0 +1,160 @@
+name: Apple silicon cross-build
+on:
+  push:
+    branches: [scratch/8.4-final-batch-cross]
+  workflow_dispatch:
+
+env:
+  HXCPP_COMPILE_CACHE: ${{ github.workspace }}/.hxcpp_cache
+  HXCPP_NONINTERACTIVE: 1
+  HOMEBREW_NO_AUTO_UPDATE: 1
+  HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: 1
+
+jobs:
+
+  # Scratch, second try: whether the Apple silicon natives the haxelib carries can be built on an Intel runner, which has capacity
+  # where the arm64 labels have none: lime.ndll with -arm64, then lime.hdll and the HashLink runtime against arm64
+  # Homebrew bottles unpacked into /opt/homebrew, beside the runner's own x86_64 Homebrew in /usr/local
+  cross-build:
+    runs-on: macos-15-intel
+    timeout-minutes: 180
+    steps:
+
+      - uses: actions/checkout@v6
+        with:
+          submodules: true
+
+      - uses: krdlab/setup-haxe@v2
+        with:
+          haxe-version: 4.3.7
+
+      - name: Set HAXEPATH
+        run: |
+          echo "HAXEPATH=$HAXE_STD_PATH/.." >> $GITHUB_ENV
+
+      - name: Install Haxe dependencies
+        uses: ./.github/actions/install-haxelib-libraries
+        with:
+          libraries: |
+            lime-angle 1.1.0
+            native-desktop 1.2.2
+            native-ipc 1.0.0
+            StageWebView 1.1.2
+            wsproto 1.1.2
+            crossbyte 1.0.1
+            format 3.8.0
+            hxp 1.3.1
+            utest 1.13.2
+            libhxcpp 6.0.4
+            lime-moltenvk 1.0.0
+
+      - name: Set up libhxcpp
+        shell: bash
+        run: haxelib run libhxcpp setup
+
+      - name: Rebuild Lime tools
+        run: |
+          haxelib dev lime ${{ github.workspace }}
+          haxelib run lime rebuild tools -nocolor -verbose -nocffi
+          haxelib run lime setup -alias -y -nocffi
+
+      - name: Unpack arm64 Homebrew bottles into /opt/homebrew
+        id: bottles
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euxo pipefail
+          sudo mkdir -p /opt/homebrew/Cellar /opt/homebrew/opt /opt/homebrew/lib /opt/homebrew/include
+          sudo chown -R "$(whoami)" /opt/homebrew
+          for formula in jpeg-turbo libpng libuv libogg libvorbis; do
+            # The oldest arm64 bottle the formula has, straight from Homebrew's own record of it
+            info="$(brew info --json=v2 "$formula")"
+            echo "$formula: $(echo "$info" | python3 -c 'import json,sys; print(" ".join(sorted(json.load(sys.stdin)["formulae"][0]["bottle"]["stable"]["files"])))')"
+            read -r tag url sha < <(echo "$info" | python3 -c '
+          import json, sys
+          files = json.load(sys.stdin)["formulae"][0]["bottle"]["stable"]["files"]
+          for tag in ["arm64_sonoma", "arm64_sequoia", "arm64_tahoe"]:
+              if tag in files:
+                  print(tag, files[tag]["url"], files[tag]["sha256"])
+                  break
+          ')
+            echo "$formula takes $tag"
+            curl -sSL -H "Authorization: Bearer QQ==" -o "/tmp/$formula.tar.gz" "$url"
+            echo "$sha  /tmp/$formula.tar.gz" | shasum -a 256 -c -
+            tar -xzf "/tmp/$formula.tar.gz" -C /opt/homebrew/Cellar
+            version="$(ls /opt/homebrew/Cellar/$formula | head -1)"
+            ln -sfn "../Cellar/$formula/$version" "/opt/homebrew/opt/$formula"
+            if [ -d "/opt/homebrew/Cellar/$formula/$version/include" ]; then
+              cp -R "/opt/homebrew/Cellar/$formula/$version/include/." /opt/homebrew/include/
+            fi
+            for library in /opt/homebrew/Cellar/$formula/$version/lib/*.dylib; do
+              ln -sf "$library" /opt/homebrew/lib/
+            done
+            vtool -show-build "$(ls /opt/homebrew/Cellar/$formula/$version/lib/*.dylib | head -1)" | grep -E "minos|platform" | head -2 || true
+          done
+          # A bottle keeps placeholders where Homebrew writes the prefix it pours into, which is /opt/homebrew for
+          # arm64, and its libraries are signed again once their names change
+          for library in $(find /opt/homebrew/Cellar -name "*.dylib" -type f); do
+            id="$(otool -D "$library" | tail -1)"
+            id="${id//@@HOMEBREW_PREFIX@@//opt/homebrew}"
+            id="${id//@@HOMEBREW_CELLAR@@//opt/homebrew/Cellar}"
+            install_name_tool -id "$id" "$library"
+            for dependency in $(otool -L "$library" | tail -n +2 | awk '{print $1}' | grep '@@HOMEBREW' || true); do
+              changed="${dependency//@@HOMEBREW_PREFIX@@//opt/homebrew}"
+              changed="${changed//@@HOMEBREW_CELLAR@@//opt/homebrew/Cellar}"
+              install_name_tool -change "$dependency" "$changed" "$library"
+            done
+            codesign -f -s - "$library"
+          done
+          ls -l /opt/homebrew/lib
+          lipo -info /opt/homebrew/lib/*.dylib
+          otool -L /opt/homebrew/lib/libvorbisfile.dylib
+
+      - name: Cross-build lime.hdll and the HashLink runtime for arm64
+        id: hdll
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 90
+        shell: bash
+        run: |
+          set -o pipefail
+          start=$(date +%s)
+          lime rebuild hl -clean -release -arm64 -nocolor -verbose -nocffi 2>&1 | tee hdll-arm64.log
+          echo "took $(( $(date +%s) - start )) s"
+
+      - name: Check the HashLink runtime and lime.hdll
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          ls -l templates/bin/hl/MacArm64/ ndll/MacArm64/ || true
+          for file in templates/bin/hl/MacArm64/* ndll/MacArm64/lime.hdll; do
+            case "$file" in *.dylib|*.hdll|*/hl) lipo -info "$file"; otool -L "$file" | tail -n +2;; esac
+          done
+          codesign -v -v templates/bin/hl/MacArm64/hl || true
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: MacArm64-NDLL
+          path: |
+            ndll/MacArm64/
+            !**/.gitignore
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: MacArm64-Hashlink
+          path: templates/bin/hl/MacArm64
+          if-no-files-found: warn
+
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: cross-build-logs
+          path: |
+            ndll-arm64.log
+            hdll-arm64.log
+          if-no-files-found: warn
